@@ -28,6 +28,16 @@ static struct blob_buf b;
 static const char *ubus_path;
 static struct udebug_ubus udebug;
 
+/*
+ * The ubus ACLs grant some methods to unprivileged, jailed daemons (pppd
+ * runs as user ppp). Anything beyond what they need is only for root.
+ */
+static bool
+netifd_caller_is_root(struct ubus_request_data *req)
+{
+	return req->acl.user && !strcmp(req->acl.user, "root");
+}
+
 /* global object */
 
 static int
@@ -1033,17 +1043,51 @@ netifd_iface_handle_device(struct ubus_context *ctx, struct ubus_object *obj,
 }
 
 
+static const struct blobmsg_policy notify_action_policy = {
+	.name = "action",
+	.type = BLOBMSG_TYPE_INT32,
+};
+
+/* notify_proto actions which callers other than root may send */
+static bool
+notify_action_unprivileged(uint32_t action)
+{
+	switch (action) {
+	case 0:	/* link update */
+	case 3:	/* error */
+	case 4:	/* block restart */
+	case 5:	/* set available */
+	case 6:	/* host dependency */
+	case 7:	/* setup failed */
+		return true;
+	default:	/* 1: run command, 2: kill command */
+		return false;
+	}
+}
+
 static int
 netifd_iface_notify_proto(struct ubus_context *ctx, struct ubus_object *obj,
 			  struct ubus_request_data *req, const char *method,
 			  struct blob_attr *msg)
 {
 	struct interface *iface;
+	struct blob_attr *action;
 
 	iface = container_of(obj, struct interface, ubus);
 
 	if (!iface->proto || !iface->proto->notify)
 		return UBUS_STATUS_NOT_SUPPORTED;
+
+	/*
+	 * Running and killing commands is only for the protocol handlers,
+	 * which netifd runs as root. A message without an action is
+	 * rejected by the handler.
+	 */
+	if (!netifd_caller_is_root(req)) {
+		blobmsg_parse_attr(&notify_action_policy, 1, &action, msg);
+		if (action && !notify_action_unprivileged(blobmsg_get_u32(action)))
+			return UBUS_STATUS_PERMISSION_DENIED;
+	}
 
 	return iface->proto->notify(iface->proto, msg);
 }
