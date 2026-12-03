@@ -58,6 +58,9 @@ struct interface_proto_state {
 	int (*notify)(struct interface_proto_state *, struct blob_attr *data);
 	int (*cb)(struct interface_proto_state *, enum interface_proto_cmd cmd, bool force);
 	void (*free)(struct interface_proto_state *);
+
+	/* the process whose reports are accepted from non-root callers */
+	struct netifd_process *client;
 };
 
 
