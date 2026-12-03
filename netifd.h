@@ -95,6 +95,11 @@ struct netifd_process {
 	void (*cb)(struct netifd_process *, int ret);
 	int dir_fd;
 
+	/* start the process in a cgroup of its own */
+	bool cgroup;
+	char *cgroup_path;
+	uint64_t cgroup_id;
+
 	struct ustream_fd log;
 	const char *log_prefix;
 	bool log_overflow;

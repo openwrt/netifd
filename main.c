@@ -32,6 +32,7 @@
 #include "proto.h"
 #include "extdev.h"
 #include "ucode.h"
+#include "cgroup.h"
 
 unsigned int debug_mask = 0;
 const char *main_path = DEFAULT_MAIN_PATH;
@@ -93,6 +94,7 @@ netifd_delete_process(struct netifd_process *proc)
 	list_del(&proc->list);
 	ustream_free(&proc->log.stream);
 	close(proc->log.fd.fd);
+	netifd_cgroup_release(proc);
 	netifd_exit_check();
 }
 
@@ -226,6 +228,9 @@ netifd_start_process(const char **argv, char **env, struct netifd_process *proc)
 	if (pipe(pfds) < 0)
 		return -1;
 
+	if (proc->cgroup)
+		netifd_cgroup_create(proc);
+
 	if ((pid = fork()) < 0)
 		goto error;
 
@@ -264,6 +269,9 @@ netifd_start_process(const char **argv, char **env, struct netifd_process *proc)
 		if (pfds[1] > 2)
 			close(pfds[1]);
 
+		if (!netifd_cgroup_join(proc))
+			fprintf(stderr, "Failed to join cgroup %s\n", proc->cgroup_path);
+
 		execvp(argv[0], (char **) argv);
 		exit(127);
 	}
@@ -274,6 +282,7 @@ netifd_start_process(const char **argv, char **env, struct netifd_process *proc)
 	return 0;
 
 error:
+	netifd_cgroup_release(proc);
 	close(pfds[0]);
 	close(pfds[1]);
 	return -1;
@@ -468,6 +477,7 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
+	netifd_cgroup_init();
 	proto_shell_init();
 	extdev_init();
 	netifd_ucode_init();

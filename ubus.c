@@ -22,6 +22,7 @@
 #include "proto.h"
 #include "ubus.h"
 #include "system.h"
+#include "cgroup.h"
 
 struct ubus_context *ubus_ctx = NULL;
 static struct blob_buf b;
@@ -1035,7 +1036,8 @@ static const struct blobmsg_policy notify_proto_action_policy = {
 };
 
 static bool
-netifd_notify_proto_allowed(struct ubus_request_data *req, struct blob_attr *msg)
+netifd_notify_proto_allowed(struct interface *iface, struct ubus_request_data *req,
+			    struct blob_attr *msg)
 {
 	struct blob_attr *cur;
 	uint32_t action;
@@ -1046,6 +1048,18 @@ netifd_notify_proto_allowed(struct ubus_request_data *req, struct blob_attr *msg
 	 */
 	if (!req->acl.user || !strcmp(req->acl.user, "root"))
 		return true;
+
+	/*
+	 * ubusd's ACLs can't tell the processes of one user apart: accept
+	 * only the process the handler started for this interface and the
+	 * processes it starts.
+	 */
+	if (!iface->proto->client ||
+	    !netifd_process_has_caller(iface->proto->client, req->caller_pidfd)) {
+		netifd_log_message(L_WARNING, "%s: refused notify_proto from user %s, "
+				   "not the protocol's process\n", iface->name, req->acl.user);
+		return false;
+	}
 
 	blobmsg_parse_attr(&notify_proto_action_policy, 1, &cur, msg);
 	if (!cur)
@@ -1072,7 +1086,7 @@ netifd_iface_notify_proto(struct ubus_context *ctx, struct ubus_object *obj,
 	if (!iface->proto || !iface->proto->notify)
 		return UBUS_STATUS_NOT_SUPPORTED;
 
-	if (!netifd_notify_proto_allowed(req, msg))
+	if (!netifd_notify_proto_allowed(iface, req, msg))
 		return UBUS_STATUS_PERMISSION_DENIED;
 
 	return iface->proto->notify(iface->proto, msg);
@@ -1167,6 +1181,7 @@ static struct ubus_object iface_object = {
 	.name = "network.interface",
 	.type = &iface_object_type,
 	.n_methods = ARRAY_SIZE(iface_object_methods),
+	.flags = UBUS_OBJECT_CALLER_PIDFD,
 };
 
 static void netifd_add_object(struct ubus_object *obj)
@@ -1304,6 +1319,7 @@ netifd_ubus_add_interface(struct interface *iface)
 	obj->type = &iface_object_type;
 	obj->methods = iface_object_methods;
 	obj->n_methods = ARRAY_SIZE(iface_object_methods);
+	obj->flags = UBUS_OBJECT_CALLER_PIDFD;
 	if (ubus_add_object(ubus_ctx, &iface->ubus)) {
 		D(SYSTEM, "failed to publish ubus object for interface '%s'", iface->name);
 		free(name);

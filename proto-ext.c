@@ -765,6 +765,8 @@ proto_ext_state_init(struct proto_ext_state *state,
 	state->proto_task.cb = proto_ext_task_cb;
 	state->proto_task.dir_fd = dir_fd;
 	state->proto_task.log_prefix = iface->name;
+	state->proto_task.cgroup = true;
+	state->proto.client = &state->proto_task;
 }
 
 int
