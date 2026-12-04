@@ -38,6 +38,7 @@ static const struct blobmsg_policy dev_attrs[__DEV_ATTR_MAX] = {
 	[DEV_ATTR_MTU6] = { .name = "mtu6", .type = BLOBMSG_TYPE_INT32 },
 	[DEV_ATTR_MACADDR] = { .name = "macaddr", .type = BLOBMSG_TYPE_STRING },
 	[DEV_ATTR_TXQUEUELEN] = { .name = "txqueuelen", .type = BLOBMSG_TYPE_INT32 },
+	[DEV_ATTR_DESCRIPTION] = { .name = "description", .type = BLOBMSG_TYPE_STRING },
 	[DEV_ATTR_ENABLED] = { .name = "enabled", .type = BLOBMSG_TYPE_BOOL },
 	[DEV_ATTR_IPV6] = { .name = "ipv6", .type = BLOBMSG_TYPE_BOOL },
 	[DEV_ATTR_IP6SEGMENTROUTING] = { .name = "ip6segmentrouting", .type = BLOBMSG_TYPE_BOOL },
@@ -326,6 +327,8 @@ device_merge_settings(struct device *dev, struct device_settings *n)
 	n->mtu6 = s->flags & DEV_OPT_MTU6 ? s->mtu6 : os->mtu6;
 	n->txqueuelen = s->flags & DEV_OPT_TXQUEUELEN ?
 		s->txqueuelen : os->txqueuelen;
+	memcpy(n->description, s->flags & DEV_OPT_DESCRIPTION ?
+	       s->description : os->description, sizeof(n->description));
 	memcpy(n->macaddr,
 		(s->flags & (DEV_OPT_MACADDR|DEV_OPT_DEFAULT_MACADDR) ? s->macaddr : os->macaddr),
 		sizeof(n->macaddr));
@@ -482,6 +485,18 @@ device_init_settings(struct device *dev, struct blob_attr **tb)
 	if ((cur = tb[DEV_ATTR_TXQUEUELEN])) {
 		s->txqueuelen = blobmsg_get_u32(cur);
 		s->flags |= DEV_OPT_TXQUEUELEN;
+	}
+
+	if ((cur = tb[DEV_ATTR_DESCRIPTION])) {
+		const char *desc = blobmsg_get_string(cur);
+
+		if (strlen(desc) < sizeof(s->description)) {
+			strcpy(s->description, desc);
+			s->flags |= DEV_OPT_DESCRIPTION;
+		} else {
+			netifd_log_message(L_WARNING, "Device '%s': description longer than %zu bytes, ignored\n",
+					   dev->ifname, sizeof(s->description) - 1);
+		}
 	}
 
 	if ((cur = tb[DEV_ATTR_MACADDR])) {
@@ -1796,6 +1811,8 @@ device_dump_status(struct blob_buf *b, struct device *dev)
 			blobmsg_add_string(b, "macaddr", format_macaddr(st.macaddr));
 		if (st.flags & DEV_OPT_TXQUEUELEN)
 			blobmsg_add_u32(b, "txqueuelen", st.txqueuelen);
+		if ((st.flags & DEV_OPT_DESCRIPTION) && st.description[0])
+			blobmsg_add_string(b, "description", st.description);
 		if (st.flags & DEV_OPT_IPV6)
 			blobmsg_add_u8(b, "ipv6", st.ipv6);
 		if (st.flags & DEV_OPT_IP6SEGMENTROUTING)
