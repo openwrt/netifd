@@ -19,6 +19,8 @@
 #include <libubox/kvlist.h>
 #include <netinet/in.h>
 
+#define DEV_DESCRIPTION_MAXLEN	256	/* IFALIASZ */
+
 struct device;
 struct device_type;
 struct device_user;
@@ -64,6 +66,7 @@ enum {
 	DEV_ATTR_TXQUEUELEN,
 	DEV_ATTR_PROMISC,
 	DEV_ATTR_MULTICAST,
+	DEV_ATTR_DESCRIPTION,
 	__DEV_ATTR_LIVE_APPLY_MAX,
 
 	/* Have a DEV_OPT_* flag but require teardown to re-apply. */
@@ -170,6 +173,7 @@ enum {
 	DEV_OPT_TXQUEUELEN			= 1ULL << DEV_ATTR_TXQUEUELEN,
 	DEV_OPT_PROMISC				= 1ULL << DEV_ATTR_PROMISC,
 	DEV_OPT_MULTICAST			= 1ULL << DEV_ATTR_MULTICAST,
+	DEV_OPT_DESCRIPTION			= 1ULL << DEV_ATTR_DESCRIPTION,
 
 	DEV_OPT_MTU				= 1ULL << DEV_ATTR_MTU,
 	DEV_OPT_MACADDR				= 1ULL << DEV_ATTR_MACADDR,
@@ -250,6 +254,7 @@ struct device_settings {
 	unsigned int mtu;
 	unsigned int mtu6;
 	unsigned int txqueuelen;
+	char description[DEV_DESCRIPTION_MAXLEN];
 	uint8_t macaddr[6];
 	bool ipv6;
 	bool promisc;
