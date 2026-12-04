@@ -220,11 +220,35 @@ static int set_device_state(struct device *dev, bool state)
 	return 0;
 }
 
+/*
+ * Setting a device down makes the kernel set down the devices stacked on
+ * top of it, e.g. the user ports of a DSA conduit. When the parent comes
+ * back, e.g. after netifd restarted it to apply a new config, claim it
+ * again and set the device up again.
+ */
+static void
+simple_device_parent_cb(struct device_user *dep, enum device_event ev)
+{
+	struct device *dev = container_of(dep, struct device, parent);
+
+	if (ev != DEV_EVENT_ADD)
+		return;
+
+	if (device_claim(dep) < 0)
+		return;
+
+	if (!dev->external)
+		system_if_up(dev);
+}
+
 static int
 simple_device_set_state(struct device *dev, bool state)
 {
 	struct device *pdev;
 	int ret = 0;
+
+	/* only follow the parent while the device is up */
+	dev->parent.cb = NULL;
 
 	pdev = dev->parent.dev;
 	if (state && !pdev) {
@@ -246,6 +270,8 @@ simple_device_set_state(struct device *dev, bool state)
 	ret = set_device_state(dev, state);
 	if (ret && state && pdev)
 		device_release(&dev->parent);
+	else if (!ret && state && pdev)
+		dev->parent.cb = simple_device_parent_cb;
 
 	return ret;
 }
