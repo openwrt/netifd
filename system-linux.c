@@ -2514,6 +2514,23 @@ system_set_ethtool_pause(struct device *dev, struct device_settings *s)
 	ioctl(sock_ioctl, SIOCETHTOOL, &ifr);
 }
 
+static int
+system_get_ethtool_eee(struct device *dev, struct ethtool_eee *eeecmd)
+{
+	struct ifreq ifr = {
+		.ifr_data = (caddr_t)eeecmd,
+	};
+
+	memset(eeecmd, 0, sizeof(*eeecmd));
+	eeecmd->cmd = ETHTOOL_GEEE;
+	strncpy(ifr.ifr_name, dev->ifname, sizeof(ifr.ifr_name) - 1);
+
+	if (ioctl(sock_ioctl, SIOCETHTOOL, &ifr) != 0)
+		return -1;
+
+	return 0;
+}
+
 static void
 system_set_ethtool_eee_settings(struct device *dev, struct device_settings *s)
 {
@@ -2522,9 +2539,14 @@ system_set_ethtool_eee_settings(struct device *dev, struct device_settings *s)
 		.ifr_data = (caddr_t)&eeecmd,
 	};
 
-	memset(&eeecmd, 0, sizeof(eeecmd));
+	if (system_get_ethtool_eee(dev, &eeecmd) != 0) {
+		netifd_log_message(L_WARNING, "cannot get eee for device %s", dev->ifname);
+		return;
+	}
+
 	eeecmd.cmd = ETHTOOL_SEEE;
 	eeecmd.eee_enabled = s->eee;
+	eeecmd.tx_lpi_enabled = s->eee;
 	strncpy(ifr.ifr_name, dev->ifname, sizeof(ifr.ifr_name) - 1);
 
 	if (ioctl(sock_ioctl, SIOCETHTOOL, &ifr) != 0)
