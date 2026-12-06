@@ -80,6 +80,7 @@
 #include <linux/ethtool_netlink.h>
 
 #include "netifd.h"
+#include "config.h"
 #include "device.h"
 #include "system.h"
 #include "utils.h"
@@ -3922,6 +3923,7 @@ system_if_dump_info(struct device *dev, struct blob_buf *b)
 	struct ifreq ifr = {
 		.ifr_data = (caddr_t)&ecmd,
 	};
+	struct ethtool_eee eeecmd;
 	__s8 nwords;
 	void *c, *d;
 	char *s;
@@ -4008,6 +4010,27 @@ system_if_dump_info(struct device *dev, struct blob_buf *b)
 		ethtool_feature_value(dev->ifname, "hw-tc-offload"));
 
 	system_add_devtype(b, dev->ifname);
+
+	/* Add EEE status if supported by hardware */
+	if (system_get_ethtool_eee(dev, &eeecmd) == 0 && eeecmd.supported) {
+		int def = config_get_default_eee(dev->ifname);
+		bool eee_default;
+
+		if (def >= 0)
+			eee_default = !!def;
+		else if (dev->orig_settings.valid_flags & DEV_OPT_EEE)
+			eee_default = dev->orig_settings.eee;
+		else
+			/* Device not brought up yet; live state is the default */
+			eee_default = !!eeecmd.eee_enabled;
+
+		c = blobmsg_open_table(b, "eee-status");
+		blobmsg_add_u8(b, "enabled", !!eeecmd.eee_enabled);
+		blobmsg_add_u8(b, "active", !!eeecmd.eee_active);
+		blobmsg_add_u8(b, "tx-lpi", !!eeecmd.tx_lpi_enabled);
+		blobmsg_add_u8(b, "default", eee_default);
+		blobmsg_close_table(b, c);
+	}
 
 	/* Add PSE (PoE) status if available */
 	{
