@@ -2923,6 +2923,7 @@ system_set_ethtool_settings_after_up(struct device *dev, struct device_settings 
 void
 system_if_get_settings(struct device *dev, struct device_settings *s)
 {
+	struct ethtool_eee eeecmd;
 	struct ifreq ifr;
 	char buf[10];
 	int ret;
@@ -3084,6 +3085,11 @@ system_if_get_settings(struct device *dev, struct device_settings *s)
 	if (ret >= 0) {
 		s->gro = ret;
 		s->flags |= DEV_OPT_GRO;
+	}
+
+	if (system_get_ethtool_eee(dev, &eeecmd) == 0 && eeecmd.supported) {
+		s->eee = !!eeecmd.eee_enabled;
+		s->flags |= DEV_OPT_EEE;
 	}
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6,1,0)
