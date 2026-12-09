@@ -83,9 +83,8 @@ out:
  * dependency on the same interface still needs it
  */
 static void
-proto_ext_del_host_route(struct proto_ext_dep *dep)
+__proto_ext_del_host_route(struct proto_ext_dep *dep, struct interface *iface)
 {
-	struct interface *iface = dep->dep.iface;
 	struct interface_user *user;
 	struct proto_ext_dep *other;
 	int addrsize = dep->v6 ? sizeof(dep->host.in6) : sizeof(dep->host.in);
@@ -107,6 +106,21 @@ proto_ext_del_host_route(struct proto_ext_dep *dep)
 }
 
 static void
+proto_ext_del_host_route(struct proto_ext_dep *dep)
+{
+	__proto_ext_del_host_route(dep, dep->dep.iface);
+}
+
+static void
+proto_ext_free_dep(struct proto_ext_dep *dep)
+{
+	proto_ext_del_host_route(dep);
+	interface_remove_user(&dep->dep);
+	list_del(&dep->list);
+	free(dep);
+}
+
+static void
 __proto_ext_clear_host_dep(struct proto_ext_state *state, bool resolved_only)
 {
 	struct proto_ext_dep *dep, *tmp;
@@ -115,11 +129,84 @@ __proto_ext_clear_host_dep(struct proto_ext_state *state, bool resolved_only)
 		if (resolved_only && !dep->dep.iface)
 			continue;
 
-		proto_ext_del_host_route(dep);
-		interface_remove_user(&dep->dep);
-		list_del(&dep->list);
-		free(dep);
+		proto_ext_free_dep(dep);
 	}
+}
+
+/* The id of a dependency is stored behind its interface name */
+static char *
+proto_ext_dep_id(struct proto_ext_dep *dep)
+{
+	return dep->interface + strlen(dep->interface) + 1;
+}
+
+static struct proto_ext_dep *
+proto_ext_find_dep(struct proto_ext_state *state, const char *id)
+{
+	struct proto_ext_dep *dep;
+
+	list_for_each_entry(dep, &state->deps, list)
+		if (!strcmp(proto_ext_dep_id(dep), id))
+			return dep;
+
+	return NULL;
+}
+
+static bool
+proto_ext_dep_same(struct proto_ext_dep *a, struct proto_ext_dep *b)
+{
+	int addrsize = a->v6 ? sizeof(a->host.in6) : sizeof(a->host.in);
+
+	return a->any == b->any && a->v6 == b->v6 &&
+	       !strcmp(a->interface, b->interface) &&
+	       (a->any || !memcmp(&a->host, &b->host, addrsize));
+}
+
+/*
+ * Install the host route of a resolved dependency again if netifd knows that
+ * the kernel rejected it or that it has been dropped. A route that has been
+ * removed from the kernel behind the back of netifd is not noticed. A
+ * dependency without a target interface moves to another interface when the
+ * current one has no route to the host any more, but only if the route on the
+ * other interface could be installed.
+ */
+static int
+proto_ext_refresh_host_dep(struct proto_ext_dep *dep)
+{
+	struct interface *iface = dep->dep.iface, *new_iface;
+
+	if (!iface)
+		return UBUS_STATUS_NOT_FOUND;
+
+	if (dep->any)
+		return 0;
+
+	if (!interface_ip_add_target_route(&dep->host, dep->v6, iface, false)) {
+		if (dep->interface[0])
+			return UBUS_STATUS_NOT_FOUND;
+
+		new_iface = interface_ip_add_target_route(&dep->host, dep->v6,
+							  dep->proto->proto.iface, true);
+		if (!new_iface)
+			return UBUS_STATUS_NOT_FOUND;
+
+		if (new_iface != iface) {
+			if (interface_ip_host_route_failed(new_iface, &dep->host, dep->v6)) {
+				__proto_ext_del_host_route(dep, new_iface);
+				return UBUS_STATUS_UNKNOWN_ERROR;
+			}
+
+			proto_ext_del_host_route(dep);
+			interface_remove_user(&dep->dep);
+			interface_add_user(&dep->dep, new_iface);
+			iface = new_iface;
+		}
+	}
+
+	if (interface_ip_host_route_failed(iface, &dep->host, dep->v6))
+		return UBUS_STATUS_UNKNOWN_ERROR;
+
+	return 0;
 }
 
 static void
@@ -367,6 +454,7 @@ enum {
 	NOTIFY_DNS_SEARCH,
 	NOTIFY_NEIGHBORS,
 	NOTIFY_NEIGHBORS6,
+	NOTIFY_ID,
 	__NOTIFY_LAST
 };
 
@@ -390,6 +478,7 @@ static const struct blobmsg_policy notify_attr[__NOTIFY_LAST] = {
 	[NOTIFY_DNS_SEARCH] = { .name = "dns_search", .type = BLOBMSG_TYPE_ARRAY },
 	[NOTIFY_NEIGHBORS]= {.name = "neighbor", .type = BLOBMSG_TYPE_ARRAY},
 	[NOTIFY_NEIGHBORS6]= {.name = "neighbor6", .type = BLOBMSG_TYPE_ARRAY},
+	[NOTIFY_ID] = { .name = "id", .type = BLOBMSG_TYPE_STRING },
 };
 
 static int
@@ -614,14 +703,15 @@ proto_ext_set_available(struct proto_ext_state *state, struct blob_attr **tb)
 static int
 proto_ext_add_host_dependency(struct proto_ext_state *state, struct blob_attr **tb)
 {
-	struct proto_ext_dep *dep;
+	struct proto_ext_dep *dep, *old = NULL;
 	const char *ifname = tb[NOTIFY_IFNAME] ? blobmsg_data(tb[NOTIFY_IFNAME]) : "";
 	const char *host = tb[NOTIFY_HOST] ? blobmsg_data(tb[NOTIFY_HOST]) : "";
+	const char *id = tb[NOTIFY_ID] ? blobmsg_data(tb[NOTIFY_ID]) : "";
 
 	if (state->sm == S_TEARDOWN || state->sm == S_SETUP_ABORT)
 		return UBUS_STATUS_PERMISSION_DENIED;
 
-	dep = calloc(1, sizeof(*dep) + strlen(ifname) + 1);
+	dep = calloc(1, sizeof(*dep) + strlen(ifname) + 1 + strlen(id) + 1);
 	if (!dep)
 		return UBUS_STATUS_UNKNOWN_ERROR;
 
@@ -638,13 +728,57 @@ proto_ext_add_host_dependency(struct proto_ext_state *state, struct blob_attr **
 
 	dep->proto = state;
 	strcpy(dep->interface, ifname);
+	strcpy(proto_ext_dep_id(dep), id);
+
+	if (id[0])
+		old = proto_ext_find_dep(state, id);
+
+	if (old && proto_ext_dep_same(old, dep)) {
+		free(dep);
+		return proto_ext_refresh_host_dep(old);
+	}
 
 	dep->dep.cb = proto_ext_if_up_cb;
 	interface_add_user(&dep->dep, NULL);
-	list_add(&dep->list, &state->deps);
+
+	if (!old) {
+		list_add(&dep->list, &state->deps);
+		proto_ext_update_host_dep(dep);
+		if (!dep->dep.iface)
+			return UBUS_STATUS_NOT_FOUND;
+
+		/* The dependency is kept, and a call with the same id retries */
+		if (id[0] && !dep->any &&
+		    interface_ip_host_route_failed(dep->dep.iface, &dep->host, dep->v6))
+			return UBUS_STATUS_UNKNOWN_ERROR;
+
+		return 0;
+	}
+
+	/*
+	 * Replace the dependency with the same id. The new one is not on the
+	 * list while it is resolved, so a target without a route does not make
+	 * the interface unavailable. The old dependency is kept if the new one
+	 * cannot be resolved, or if the kernel rejected its host route.
+	 */
 	proto_ext_update_host_dep(dep);
-	if (!dep->dep.iface)
+	if (!dep->dep.iface) {
+		interface_remove_user(&dep->dep);
+		free(dep);
 		return UBUS_STATUS_NOT_FOUND;
+	}
+
+	if (!dep->any &&
+	    interface_ip_host_route_failed(dep->dep.iface, &dep->host, dep->v6)) {
+		proto_ext_del_host_route(dep);
+		interface_remove_user(&dep->dep);
+		free(dep);
+		return UBUS_STATUS_UNKNOWN_ERROR;
+	}
+
+	list_add(&dep->list, &state->deps);
+	proto_ext_free_dep(old);
+	proto_ext_check_dependencies(state);
 
 	return 0;
 }
