@@ -220,11 +220,35 @@ static int set_device_state(struct device *dev, bool state)
 	return 0;
 }
 
+/*
+ * Setting a device down makes the kernel set down the devices stacked on
+ * top of it, e.g. the user ports of a DSA conduit. When the parent comes
+ * back, e.g. after netifd restarted it to apply a new config, claim it
+ * again and set the device up again.
+ */
+static void
+simple_device_parent_cb(struct device_user *dep, enum device_event ev)
+{
+	struct device *dev = container_of(dep, struct device, parent);
+
+	if (ev != DEV_EVENT_ADD)
+		return;
+
+	if (device_claim(dep) < 0)
+		return;
+
+	if (!dev->external)
+		system_if_up(dev);
+}
+
 static int
 simple_device_set_state(struct device *dev, bool state)
 {
 	struct device *pdev;
 	int ret = 0;
+
+	/* only follow the parent while the device is up */
+	dev->parent.cb = NULL;
 
 	pdev = dev->parent.dev;
 	if (state && !pdev) {
@@ -246,6 +270,8 @@ simple_device_set_state(struct device *dev, bool state)
 	ret = set_device_state(dev, state);
 	if (ret && state && pdev)
 		device_release(&dev->parent);
+	else if (!ret && state && pdev)
+		dev->parent.cb = simple_device_parent_cb;
 
 	return ret;
 }
@@ -1451,19 +1477,19 @@ device_set_config(struct device *dev, struct device_type *type,
 	if (has_old)
 		blobmsg_parse_attr(dev_attrs, __DEV_ATTR_MAX, tb_old, dev->config);
 
-	if (has_old)
-		uci_blob_diff(tb, tb_old, &device_attr_list, diff);
+	/* without an old config, diff against an empty one */
+	uci_blob_diff(tb, tb_old, &device_attr_list, diff);
 
 	device_init_settings(dev, tb);
 
 	if (has_old && !device_diff_live_apply(diff, &apply_mask))
 		ret = DEV_CONFIG_RESTART;
-	else if (!has_old && !dev->type->reload && cfg == &device_attr_list)
+	else if (!has_old && !dev->type->reload && cfg == &device_attr_list &&
+		 !device_diff_live_apply(diff, &apply_mask))
 		/*
-		 * Pre-refactor simple-device path returned RESTART whenever the
-		 * blob equality check failed, including the first apply with
-		 * dev->config == NULL. Match that so dev->present transitions
-		 * stay bisect-identical.
+		 * The first config of an existing simple device restarts it,
+		 * unless it only holds live-applicable settings: restarting
+		 * e.g. a DSA conduit closes all of its user ports.
 		 */
 		ret = DEV_CONFIG_RESTART;
 
@@ -1596,6 +1622,41 @@ device_reset_vlan_get(struct device *dev)
 	return get_vlan_device_chain(dev->ifname, true);
 }
 
+/*
+ * When the section of an existing simple device is removed, reset its
+ * settings in place instead of replacing the device: the replacement is
+ * claimed while the old device still holds the same netdev, which then
+ * ends up down. Restart it only if the removed settings require it.
+ */
+static bool
+device_reset_simple_config(struct device *dev)
+{
+	struct blob_attr *tb[__DEV_ATTR_MAX];
+	struct blob_attr *tb_none[__DEV_ATTR_MAX] = {};
+	unsigned long diff[2] = {};
+	uint64_t apply_mask;
+
+	if (dev->type != &simple_device_type || dev->from_config || !dev->config)
+		return false;
+
+	blobmsg_parse_attr(dev_attrs, __DEV_ATTR_MAX, tb, dev->config);
+	uci_blob_diff(tb, tb_none, &device_attr_list, diff);
+
+	device_init_settings(dev, tb_none);
+	free(dev->config);
+	dev->config = NULL;
+	dev->default_config = true;
+
+	if (!device_diff_live_apply(diff, &apply_mask)) {
+		if (dev->present)
+			device_restart(dev);
+	}
+	else if (dev->active)
+		device_apply_live_settings(dev, apply_mask);
+
+	return true;
+}
+
 void
 device_reset_old(void)
 {
@@ -1606,6 +1667,9 @@ device_reset_old(void)
 			continue;
 
 		if (dev->type != &simple_device_type && !dev->from_config)
+			continue;
+
+		if (device_reset_simple_config(dev))
 			continue;
 
 		ndev = device_reset_vlan_get(dev);
