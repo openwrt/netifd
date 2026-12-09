@@ -1408,6 +1408,19 @@ system_vrf_if(int vrf_index, struct device *dev)
 	return system_rtnl_call(msg);
 }
 
+static int
+system_if_set_alias(struct device *dev, const char *alias)
+{
+	struct nl_msg *msg;
+
+	msg = __system_ifinfo_msg(AF_UNSPEC, dev->ifindex, NULL, RTM_SETLINK, NLM_F_REQUEST);
+	if (!msg)
+		return -1;
+
+	nla_put(msg, IFLA_IFALIAS, strlen(alias), alias);
+	return system_rtnl_call(msg);
+}
+
 int system_vrf_addif(struct device *vrf, struct device *dev)
 {
 	char *oldvrf;
@@ -2922,6 +2935,12 @@ system_if_get_settings(struct device *dev, struct device_settings *s)
 		s->flags |= DEV_OPT_TXQUEUELEN;
 	}
 
+	if (!system_get_dev_sysfs("ifalias", dev->ifname, s->description,
+				  sizeof(s->description))) {
+		s->description[strcspn(s->description, "\n")] = 0;
+		s->flags |= DEV_OPT_DESCRIPTION;
+	}
+
 	if (ioctl(sock_ioctl, SIOCGIFHWADDR, &ifr) == 0) {
 		memcpy(s->macaddr, &ifr.ifr_hwaddr.sa_data, sizeof(s->macaddr));
 		s->flags |= DEV_OPT_MACADDR;
@@ -3105,6 +3124,10 @@ system_if_apply_settings(struct device *dev, struct device_settings *s, uint64_t
 		ifr.ifr_qlen = s->txqueuelen;
 		if (ioctl(sock_ioctl, SIOCSIFTXQLEN, &ifr) < 0)
 			s->flags &= ~DEV_OPT_TXQUEUELEN;
+	}
+	if (apply_mask & DEV_OPT_DESCRIPTION) {
+		if (system_if_set_alias(dev, s->description) < 0)
+			s->flags &= ~DEV_OPT_DESCRIPTION;
 	}
 	if ((apply_mask & (DEV_OPT_MACADDR | DEV_OPT_DEFAULT_MACADDR)) && !dev->external) {
 		ifr.ifr_hwaddr.sa_family = ARPHRD_ETHER;
