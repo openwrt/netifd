@@ -48,6 +48,8 @@
 #include <linux/veth.h>
 #include <linux/version.h>
 
+#include <ctype.h>
+#include <dirent.h>
 #include <sched.h>
 
 #include "ethtool-modes.h"
@@ -3882,6 +3884,557 @@ system_get_ethtool_pause(struct device *dev, bool *rx_pause, bool *tx_pause, boo
 	*pause_autoneg = pp.autoneg;
 }
 
+struct eee_reply_data {
+	bool valid;
+	bool enabled;
+	bool active;
+	bool tx_lpi_enabled;
+	uint32_t tx_lpi_timer;
+	__u32 supported[127];
+	__u32 advertised[127];
+	__u32 lp_advertised[127];
+	int nwords;
+};
+
+struct eee_get_cb_data {
+	struct eee_reply_data *data;
+	int pending;
+	int err;
+};
+
+static void
+system_set_bitset_word(__u32 *words, uint32_t bit, int *nwords_out)
+{
+	int word = bit / 32;
+
+	if (word < 0 || word >= 127)
+		return;
+
+	words[word] |= (1U << (bit % 32));
+	if (word + 1 > *nwords_out)
+		*nwords_out = word + 1;
+}
+
+static void
+system_parse_ethtool_bitset(struct nlattr *attr, __u32 *value_out,
+			    __u32 *mask_out, int *nwords_out)
+{
+	struct nlattr *tb[ETHTOOL_A_BITSET_MAX + 1];
+	struct nlattr *bit_attr;
+	uint32_t size;
+	int nwords, len, rem;
+
+	if (!attr || nla_parse_nested(tb, ETHTOOL_A_BITSET_MAX, attr, NULL) < 0)
+		return;
+
+	if (tb[ETHTOOL_A_BITSET_SIZE]) {
+		size = nla_get_u32(tb[ETHTOOL_A_BITSET_SIZE]);
+		nwords = (size + 31) / 32;
+		if (nwords > 127)
+			nwords = 127;
+		if (nwords > *nwords_out)
+			*nwords_out = nwords;
+	}
+
+	/* Compact format: ETHTOOL_A_BITSET_VALUE and optional ETHTOOL_A_BITSET_MASK */
+	if (tb[ETHTOOL_A_BITSET_VALUE] || tb[ETHTOOL_A_BITSET_MASK]) {
+		if (value_out && tb[ETHTOOL_A_BITSET_VALUE]) {
+			len = nla_len(tb[ETHTOOL_A_BITSET_VALUE]);
+			if (len > 127 * (int)sizeof(__u32))
+				len = 127 * (int)sizeof(__u32);
+			memcpy(value_out, nla_data(tb[ETHTOOL_A_BITSET_VALUE]), len);
+		}
+		if (mask_out) {
+			if (tb[ETHTOOL_A_BITSET_MASK]) {
+				len = nla_len(tb[ETHTOOL_A_BITSET_MASK]);
+				if (len > 127 * (int)sizeof(__u32))
+					len = 127 * (int)sizeof(__u32);
+				memcpy(mask_out, nla_data(tb[ETHTOOL_A_BITSET_MASK]), len);
+			} else if (tb[ETHTOOL_A_BITSET_NOMASK] && value_out) {
+				memcpy(mask_out, value_out, 127 * sizeof(__u32));
+			}
+		}
+		return;
+	}
+
+	/* Verbose format: nested ETHTOOL_A_BITSET_BITS entries */
+	if (!tb[ETHTOOL_A_BITSET_BITS])
+		return;
+
+	nla_for_each_nested(bit_attr, tb[ETHTOOL_A_BITSET_BITS], rem) {
+		struct nlattr *btb[ETHTOOL_A_BITSET_BIT_MAX + 1];
+		uint32_t idx;
+
+		if (nla_parse_nested(btb, ETHTOOL_A_BITSET_BIT_MAX, bit_attr, NULL) < 0)
+			continue;
+		if (!btb[ETHTOOL_A_BITSET_BIT_INDEX])
+			continue;
+
+		idx = nla_get_u32(btb[ETHTOOL_A_BITSET_BIT_INDEX]);
+		if (mask_out)
+			system_set_bitset_word(mask_out, idx, nwords_out);
+		if (value_out && (tb[ETHTOOL_A_BITSET_NOMASK] || btb[ETHTOOL_A_BITSET_BIT_VALUE]))
+			system_set_bitset_word(value_out, idx, nwords_out);
+	}
+}
+
+static int
+cb_eee_get_reply(struct nl_msg *msg, void *arg)
+{
+	struct eee_get_cb_data *cb_data = arg;
+	struct eee_reply_data *data = cb_data->data;
+	struct nlmsghdr *nlh = nlmsg_hdr(msg);
+	struct nlattr *tb[ETHTOOL_A_EEE_MAX + 1];
+	struct genlmsghdr *ghdr;
+
+	if (nlh->nlmsg_type != ethtool_family)
+		return NL_SKIP;
+
+	ghdr = nlmsg_data(nlh);
+	if (nla_parse(tb, ETHTOOL_A_EEE_MAX, genlmsg_attrdata(ghdr, 0),
+		      genlmsg_attrlen(ghdr, 0), NULL) < 0)
+		return NL_SKIP;
+
+	data->valid = true;
+
+	if (tb[ETHTOOL_A_EEE_ENABLED])
+		data->enabled = !!nla_get_u8(tb[ETHTOOL_A_EEE_ENABLED]);
+	if (tb[ETHTOOL_A_EEE_ACTIVE])
+		data->active = !!nla_get_u8(tb[ETHTOOL_A_EEE_ACTIVE]);
+	if (tb[ETHTOOL_A_EEE_TX_LPI_ENABLED])
+		data->tx_lpi_enabled = !!nla_get_u8(tb[ETHTOOL_A_EEE_TX_LPI_ENABLED]);
+	if (tb[ETHTOOL_A_EEE_TX_LPI_TIMER])
+		data->tx_lpi_timer = nla_get_u32(tb[ETHTOOL_A_EEE_TX_LPI_TIMER]);
+
+	system_parse_ethtool_bitset(tb[ETHTOOL_A_EEE_MODES_OURS],
+				    data->advertised, data->supported,
+				    &data->nwords);
+	system_parse_ethtool_bitset(tb[ETHTOOL_A_EEE_MODES_PEER],
+				    data->lp_advertised, NULL,
+				    &data->nwords);
+
+	return NL_OK;
+}
+
+static int
+cb_eee_get_ack(struct nl_msg *msg, void *arg)
+{
+	struct eee_get_cb_data *cb_data = arg;
+	cb_data->pending = 0;
+	return NL_STOP;
+}
+
+static int
+cb_eee_get_error(struct sockaddr_nl *nla, struct nlmsgerr *nlerr, void *arg)
+{
+	struct eee_get_cb_data *cb_data = arg;
+	cb_data->pending = 0;
+	cb_data->err = nlerr->error;
+	return NL_STOP;
+}
+
+static void
+system_add_eee_info(struct blob_buf *b, const char *ifname)
+{
+	struct eee_reply_data data = { 0 };
+	struct eee_get_cb_data cb_data = {
+		.data = &data,
+		.pending = 1,
+	};
+	struct nl_msg *msg;
+	struct nlattr *hdr;
+	struct nl_cb *cb;
+	void *c, *d;
+	int ret;
+
+	if (!sock_genl || ethtool_family < 0)
+		return;
+
+	cb = nl_cb_alloc(NL_CB_DEFAULT);
+	if (!cb)
+		return;
+
+	msg = nlmsg_alloc();
+	if (!msg) {
+		nl_cb_put(cb);
+		return;
+	}
+
+	if (!genlmsg_put(msg, NL_AUTO_PID, NL_AUTO_SEQ, ethtool_family,
+			 0, 0, ETHTOOL_MSG_EEE_GET, 1)) {
+		nlmsg_free(msg);
+		nl_cb_put(cb);
+		return;
+	}
+
+	hdr = nla_nest_start(msg, ETHTOOL_A_EEE_HEADER);
+	if (!hdr) {
+		nlmsg_free(msg);
+		nl_cb_put(cb);
+		return;
+	}
+	nla_put_string(msg, ETHTOOL_A_HEADER_DEV_NAME, ifname);
+	nla_put_u32(msg, ETHTOOL_A_HEADER_FLAGS, ETHTOOL_FLAG_COMPACT_BITSETS);
+	nla_nest_end(msg, hdr);
+
+	nl_cb_set(cb, NL_CB_VALID, NL_CB_CUSTOM, cb_eee_get_reply, &cb_data);
+	nl_cb_set(cb, NL_CB_ACK, NL_CB_CUSTOM, cb_eee_get_ack, &cb_data);
+	nl_cb_err(cb, NL_CB_CUSTOM, cb_eee_get_error, &cb_data);
+
+	ret = nl_send_auto_complete(sock_genl, msg);
+	nlmsg_free(msg);
+	if (ret < 0) {
+		nl_cb_put(cb);
+		return;
+	}
+
+	while (cb_data.pending > 0) {
+		ret = nl_recvmsgs(sock_genl, cb);
+		if (ret < 0) {
+			cb_data.pending = 0;
+			cb_data.err = ret;
+		}
+	}
+
+	nl_cb_put(cb);
+
+	if (cb_data.err < 0 || !data.valid)
+		return;
+
+	c = blobmsg_open_table(b, "eee");
+	blobmsg_add_u8(b, "enabled", data.enabled);
+	blobmsg_add_u8(b, "active", data.active);
+	blobmsg_add_u8(b, "tx-lpi-enabled", data.tx_lpi_enabled);
+	if (data.tx_lpi_enabled)
+		blobmsg_add_u32(b, "tx-lpi-timer", data.tx_lpi_timer);
+
+	d = blobmsg_open_array(b, "supported");
+	system_add_link_modes(data.nwords, b, data.supported);
+	blobmsg_close_array(b, d);
+
+	d = blobmsg_open_array(b, "link-advertising");
+	system_add_link_modes(data.nwords, b, data.advertised);
+	blobmsg_close_array(b, d);
+
+	d = blobmsg_open_array(b, "link-partner-advertising");
+	system_add_link_modes(data.nwords, b, data.lp_advertised);
+	blobmsg_close_array(b, d);
+
+	blobmsg_close_table(b, c);
+}
+
+/*
+ * Device Tree properties exposed under /sys/firmware/devicetree/base (such as
+ * "phandle" and "phy-handle") are raw 4-byte big-endian (__be32) binary cells,
+ * not ASCII text. Read the exact 4-byte cell and convert to host byte order.
+ */
+static bool
+system_read_fd_u32_be(int dirfd, const char *name, uint32_t *val_out)
+{
+	uint32_t val;
+	ssize_t n;
+	int fd;
+
+	fd = openat(dirfd, name, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return false;
+
+	n = read(fd, &val, sizeof(val));
+	close(fd);
+
+	if (n != sizeof(val))
+		return false;
+
+	*val_out = ntohl(val);
+	return true;
+}
+
+static bool
+system_read_hwmon_temp_fd(int hwmon_fd, int32_t *temp_out)
+{
+	char buf[32], *end;
+	long temp_mc;
+	ssize_t n;
+	int fd;
+
+	fd = openat(hwmon_fd, "temp1_input", O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return false;
+
+	n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0)
+		return false;
+
+	buf[n] = '\0';
+	errno = 0;
+	temp_mc = strtol(buf, &end, 10);
+	if (errno != 0 || end == buf || temp_mc < INT32_MIN || temp_mc > INT32_MAX)
+		return false;
+
+	while (isspace((unsigned char)*end))
+		end++;
+	if (*end != '\0')
+		return false;
+
+	*temp_out = (int32_t)temp_mc;
+	return true;
+}
+
+/*
+ * Cache positive PHY-to-hwmon resolutions per interface to avoid repeated
+ * sysfs/of_node scans during status polling. Both hwmon_name and its sysfs
+ * directory inode (st_dev, st_ino) are validated before every read; if the
+ * sensor disappears or hwmon devices are renumbered/replaced, valid is cleared
+ * and full resolution runs again. Negative results are never cached.
+ */
+struct hwmon_cache_entry {
+	char ifname[IFNAMSIZ];
+	bool valid;
+	bool has_phandle;
+	uint32_t phandle;
+	char hwmon_name[32];
+	struct stat hwmon_st;
+};
+
+static struct hwmon_cache_entry *
+system_get_hwmon_cache(const char *ifname)
+{
+	static struct hwmon_cache_entry cache[32];
+	static unsigned int next_slot;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(cache); i++) {
+		if (cache[i].valid &&
+		    strncmp(cache[i].ifname, ifname, IFNAMSIZ) == 0)
+			return &cache[i];
+	}
+
+	i = next_slot++ % ARRAY_SIZE(cache);
+	memset(&cache[i], 0, sizeof(cache[i]));
+	strncpy(cache[i].ifname, ifname, IFNAMSIZ - 1);
+	return &cache[i];
+}
+
+static bool
+system_match_hwmon_phandle(int hwmon_fd, uint32_t target_phandle)
+{
+	uint32_t phandle;
+	int of_fd;
+	bool match;
+
+	of_fd = openat(hwmon_fd, "of_node", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (of_fd < 0)
+		return false;
+
+	match = system_read_fd_u32_be(of_fd, "phandle", &phandle) &&
+		phandle == target_phandle;
+	close(of_fd);
+	return match;
+}
+
+static bool
+system_read_cached_hwmon(const struct hwmon_cache_entry *ce, int32_t *temp_out)
+{
+	char sys_dir[PATH_MAX];
+	struct stat st;
+	int root_fd, hwmon_fd;
+	bool ok;
+
+	snprintf(sys_dir, sizeof(sys_dir), "%s/class/hwmon", sysfs_path);
+	root_fd = open(sys_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (root_fd < 0)
+		return false;
+
+	hwmon_fd = openat(root_fd, ce->hwmon_name,
+			  O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	close(root_fd);
+	if (hwmon_fd < 0)
+		return false;
+
+	if (fstat(hwmon_fd, &st) < 0 ||
+	    st.st_dev != ce->hwmon_st.st_dev ||
+	    st.st_ino != ce->hwmon_st.st_ino) {
+		close(hwmon_fd);
+		return false;
+	}
+
+	if (ce->has_phandle && !system_match_hwmon_phandle(hwmon_fd, ce->phandle)) {
+		close(hwmon_fd);
+		return false;
+	}
+
+	ok = system_read_hwmon_temp_fd(hwmon_fd, temp_out);
+	close(hwmon_fd);
+	return ok;
+}
+
+static bool
+system_read_hwmon_dir_fd(int hwmon_root_fd, int32_t *temp_out,
+			 char *name_out, size_t name_len,
+			 struct stat *st_out)
+{
+	struct dirent *de;
+	DIR *dir;
+
+	dir = fdopendir(hwmon_root_fd);
+	if (!dir) {
+		close(hwmon_root_fd);
+		return false;
+	}
+
+	while ((de = readdir(dir)) != NULL) {
+		int hwmon_fd;
+		bool ok;
+
+		if (strncmp(de->d_name, "hwmon", 5) != 0)
+			continue;
+
+		hwmon_fd = openat(dirfd(dir), de->d_name,
+				  O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		if (hwmon_fd < 0)
+			continue;
+
+		ok = system_read_hwmon_temp_fd(hwmon_fd, temp_out);
+		if (ok && st_out && fstat(hwmon_fd, st_out) < 0)
+			ok = false;
+		close(hwmon_fd);
+		if (ok) {
+			if (name_out && name_len > 0)
+				snprintf(name_out, name_len, "%s", de->d_name);
+			closedir(dir);
+			return true;
+		}
+	}
+
+	closedir(dir);
+	return false;
+}
+
+static bool
+system_valid_ifname(const char *ifname)
+{
+	size_t i, len;
+
+	if (!ifname || !*ifname)
+		return false;
+
+	if (strcmp(ifname, ".") == 0 || strcmp(ifname, "..") == 0)
+		return false;
+
+	len = strnlen(ifname, IFNAMSIZ);
+	if (len >= IFNAMSIZ)
+		return false;
+
+	for (i = 0; i < len; i++) {
+		unsigned char c = ifname[i];
+
+		if (c == '/' || isspace(c))
+			return false;
+	}
+
+	return true;
+}
+
+static void
+system_add_temperature_info(struct blob_buf *b, const char *ifname)
+{
+	int net_fd, dev_fd, hwmon_root_fd, of_fd;
+	struct hwmon_cache_entry *ce;
+	struct dirent *de;
+	int32_t temp_mc;
+	uint32_t phandle;
+	DIR *dir;
+	char sys_dir[PATH_MAX];
+
+	if (!system_valid_ifname(ifname))
+		return;
+
+	ce = system_get_hwmon_cache(ifname);
+	if (ce->valid) {
+		if (system_read_cached_hwmon(ce, &temp_mc)) {
+			blobmsg_add_u32(b, "temperature", (uint32_t)temp_mc);
+			return;
+		}
+		ce->valid = false;
+	}
+
+	snprintf(sys_dir, sizeof(sys_dir), "%s/class/net", sysfs_path);
+	net_fd = open(sys_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (net_fd < 0)
+		return;
+
+	dev_fd = openat(net_fd, ifname, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	close(net_fd);
+	if (dev_fd < 0)
+		return;
+
+	/* 1. Direct phydev hwmon (non-DSA MACs) */
+	hwmon_root_fd = openat(dev_fd, "phydev/hwmon",
+			       O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (hwmon_root_fd >= 0) {
+		if (system_read_hwmon_dir_fd(hwmon_root_fd, &temp_mc,
+				ce->hwmon_name,
+				sizeof(ce->hwmon_name),
+				&ce->hwmon_st)) {
+			ce->valid = true;
+			blobmsg_add_u32(b, "temperature", (uint32_t)temp_mc);
+			close(dev_fd);
+			return;
+		}
+	}
+
+	/* 2. DSA switch ports: match of_node/phy-handle against hwmon/of_node/phandle */
+	of_fd = openat(dev_fd, "of_node", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	close(dev_fd);
+	if (of_fd < 0)
+		return;
+
+	if (!system_read_fd_u32_be(of_fd, "phy-handle", &phandle)) {
+		close(of_fd);
+		return;
+	}
+	close(of_fd);
+
+	snprintf(sys_dir, sizeof(sys_dir), "%s/class/hwmon", sysfs_path);
+	dir = opendir(sys_dir);
+	if (!dir)
+		return;
+
+	while ((de = readdir(dir)) != NULL) {
+		int hwmon_fd;
+		bool ok;
+
+		if (strncmp(de->d_name, "hwmon", 5) != 0)
+			continue;
+
+		hwmon_fd = openat(dirfd(dir), de->d_name,
+				  O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		if (hwmon_fd < 0)
+			continue;
+
+		if (system_match_hwmon_phandle(hwmon_fd, phandle)) {
+			ok = system_read_hwmon_temp_fd(hwmon_fd, &temp_mc) &&
+				fstat(hwmon_fd, &ce->hwmon_st) == 0;
+			close(hwmon_fd);
+			if (ok) {
+				snprintf(ce->hwmon_name, sizeof(ce->hwmon_name),
+						"%s", de->d_name);
+				ce->has_phandle = true;
+				ce->phandle = phandle;
+    				ce->valid = true;
+				blobmsg_add_u32(b, "temperature", (uint32_t)temp_mc);
+				closedir(dir);
+				return;
+			}
+			continue;
+		}
+		close(hwmon_fd);
+	}
+
+	closedir(dir);
+}
+
 int
 system_if_dump_info(struct device *dev, struct blob_buf *b)
 {
@@ -3975,6 +4528,9 @@ system_if_dump_info(struct device *dev, struct blob_buf *b)
 	}
 
 	blobmsg_close_table(b, c);
+
+	system_add_eee_info(b, dev->ifname);
+	system_add_temperature_info(b, dev->ifname);
 
 	blobmsg_add_u8(b, "hw-tc-offload",
 		ethtool_feature_value(dev->ifname, "hw-tc-offload"));
