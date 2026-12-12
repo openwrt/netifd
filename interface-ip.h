@@ -54,6 +54,9 @@ enum device_addr_flags {
 
 	/* route specifies no device */
 	DEVROUTE_NODEV		= (1 << 12),
+
+	/* route is the on-link route of a prefix assigned to the link */
+	DEVROUTE_LINK_PREFIX	= (1 << 13),
 };
 
 union if_addr {
@@ -93,6 +96,7 @@ struct device_route {
 	struct interface *iface;
 
 	bool enabled;
+	bool guard;
 	bool keep;
 	bool failed;
 

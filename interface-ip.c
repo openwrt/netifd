@@ -44,6 +44,7 @@ enum {
 	ROUTE_TYPE,
 	ROUTE_PROTO,
 	ROUTE_DISABLED,
+	ROUTE_LINK_PREFIX,
 	__ROUTE_MAX
 };
 
@@ -61,6 +62,7 @@ static const struct blobmsg_policy route_attr[__ROUTE_MAX] = {
 	[ROUTE_TYPE] = { .name = "type", .type = BLOBMSG_TYPE_STRING },
 	[ROUTE_PROTO] = { .name = "proto", .type = BLOBMSG_TYPE_STRING },
 	[ROUTE_DISABLED] = { .name = "disabled", .type = BLOBMSG_TYPE_BOOL },
+	[ROUTE_LINK_PREFIX] = { .name = "link_prefix", .type = BLOBMSG_TYPE_BOOL },
 };
 
 const struct uci_blob_param_list route_attr_list = {
@@ -500,6 +502,10 @@ interface_ip_add_route(struct interface *iface, struct blob_attr *attr, bool v6)
 	if ((cur = tb[ROUTE_ONLINK]) != NULL && blobmsg_get_bool(cur))
 		route->flags |= DEVROUTE_ONLINK;
 
+	if ((cur = tb[ROUTE_LINK_PREFIX]) != NULL && blobmsg_get_bool(cur) &&
+	    v6 && IN6_IS_ADDR_UNSPECIFIED(&route->nexthop.in6))
+		route->flags |= DEVROUTE_LINK_PREFIX;
+
 	if ((cur = tb[ROUTE_TABLE]) != NULL) {
 		if (!system_resolve_rt_table(blobmsg_data(cur), &route->table)) {
 			D(INTERFACE, "Failed to resolve routing table: %s", (char *) blobmsg_data(cur));
@@ -759,6 +765,26 @@ interface_addr_guard(struct interface *iface, struct device_addr *addr, bool add
 }
 
 static void
+interface_route_guard(struct interface *iface, struct device_route *route, bool add)
+{
+	struct device *dev = iface->l3_dev.dev;
+
+	if (!(route->flags & DEVROUTE_LINK_PREFIX) || (route->flags & DEVADDR_EXTERNAL))
+		return;
+
+	if (add == route->guard)
+		return;
+
+	/* RFC 4443 3.1 forbids the forward back onto a point-to-point link only */
+	if (add && (!dev || !system_if_is_point_to_point(dev)))
+		return;
+
+	if (interface_link_guard(dev, &route->addr, route->mask,
+				 IPRULE_PRIORITY_LINK_PREFIX, route->mask, add))
+		route->guard = add;
+}
+
+static void
 interface_update_proto_addr(struct vlist_tree *tree,
 			    struct vlist_node *node_new,
 			    struct vlist_node *node_old)
@@ -965,8 +991,13 @@ __interface_update_route(struct interface_ip_settings *ip,
 			(route_old->proto == route_new->proto) && !route_old->failed;
 
 	if (node_old) {
-		if (!(route_old->flags & DEVADDR_EXTERNAL) && route_old->enabled && !keep)
+		if (!(route_old->flags & DEVADDR_EXTERNAL) && route_old->enabled && !keep) {
 			system_del_route(dev, route_old);
+			interface_route_guard(iface, route_old, false);
+		}
+
+		if (keep)
+			route_new->guard = route_old->guard;
 
 		free(route_old);
 	}
@@ -974,9 +1005,11 @@ __interface_update_route(struct interface_ip_settings *ip,
 	if (node_new) {
 		bool _enabled = enable_route(ip, route_new);
 
-		if (!(route_new->flags & DEVADDR_EXTERNAL) && !keep && _enabled)
+		if (!(route_new->flags & DEVADDR_EXTERNAL) && !keep && _enabled) {
 			if (system_add_route(dev, route_new))
 				route_new->failed = true;
+			interface_route_guard(iface, route_new, true);
+		}
 
 		route_new->iface = iface;
 		route_new->enabled = _enabled;
@@ -1849,6 +1882,7 @@ interface_ip_set_route_enabled(struct interface_ip_settings *ip,
 	} else
 		system_del_route(dev, route);
 
+	interface_route_guard(ip->iface, route, enabled);
 	route->enabled = enabled;
 }
 

@@ -70,6 +70,7 @@ proto_init_update() {
 	PROTO_IP6ADDR=
 	PROTO_ROUTE=
 	PROTO_ROUTE6=
+	PROTO_ROUTE6_LINK=
 	PROTO_PREFIX6=
 	PROTO_DNS=
 	PROTO_DNS_SEARCH=
@@ -179,8 +180,13 @@ proto_add_ipv6_route() {
 	local valid="$5"
 	local source="$6"
 	local table="$7"
+	local link_prefix="$8"
 
-	append PROTO_ROUTE6 "$target/$mask/$gw/$metric/$valid/$table/$source"
+	if [ "$link_prefix" = 1 ]; then
+		append PROTO_ROUTE6_LINK "$target/$mask/$gw/$metric/$valid/$table/$source"
+	else
+		append PROTO_ROUTE6 "$target/$mask/$gw/$metric/$valid/$table/$source"
+	fi
 }
 
 proto_add_ipv6_prefix() {
@@ -298,6 +304,7 @@ _proto_push_route() {
 	local table="${str%%/*}"
 	str="${str#*/}"
 	local source="${str}"
+	local link_prefix="$2"
 
 	json_add_object ""
 	json_add_string target "$target"
@@ -307,7 +314,20 @@ _proto_push_route() {
 	[ -n "$valid" ] && json_add_int valid "$valid"
 	[ -n "$source" ] && json_add_string source "$source"
 	[ -n "$table" ] && json_add_string table "$table"
+	[ -n "$link_prefix" ] && json_add_boolean link_prefix 1
 	json_close_object
+}
+
+_proto_push_routes6() {
+	[ -n "$PROTO_ROUTE6$PROTO_ROUTE6_LINK" ] || return 0
+	json_add_array "routes6"
+	for item in $PROTO_ROUTE6; do
+		_proto_push_route "$item"
+	done
+	for item in $PROTO_ROUTE6_LINK; do
+		_proto_push_route "$item" 1
+	done
+	json_close_array
 }
 
 _proto_push_array() {
@@ -338,7 +358,7 @@ proto_send_update() {
 	_proto_push_array "ipaddr" "$PROTO_IPADDR" _proto_push_ipv4_addr
 	_proto_push_array "ip6addr" "$PROTO_IP6ADDR" _proto_push_ipv6_addr
 	_proto_push_array "routes" "$PROTO_ROUTE" _proto_push_route
-	_proto_push_array "routes6" "$PROTO_ROUTE6" _proto_push_route
+	_proto_push_routes6
 	_proto_push_array "ip6prefix" "$PROTO_PREFIX6" _proto_push_string
 	_proto_push_array "dns" "$PROTO_DNS" _proto_push_string
 	_proto_push_array "dns_search" "$PROTO_DNS_SEARCH" _proto_push_string
