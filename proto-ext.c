@@ -64,8 +64,11 @@ proto_ext_update_host_dep(struct proto_ext_dep *dep)
 			goto out;
 	}
 
+	/* Without a target interface, never route the host through the interface itself */
 	if (!dep->any)
-		iface = interface_ip_add_target_route(&dep->host, dep->v6, iface, false);
+		iface = interface_ip_add_target_route(&dep->host, dep->v6,
+						      iface ? iface : dep->proto->proto.iface,
+						      !iface);
 
 	if (!iface)
 		goto out;
@@ -107,6 +110,15 @@ proto_ext_del_host_route(struct proto_ext_dep *dep)
 }
 
 static void
+proto_ext_free_dep(struct proto_ext_dep *dep)
+{
+	proto_ext_del_host_route(dep);
+	interface_remove_user(&dep->dep);
+	list_del(&dep->list);
+	free(dep);
+}
+
+static void
 __proto_ext_clear_host_dep(struct proto_ext_state *state, bool resolved_only)
 {
 	struct proto_ext_dep *dep, *tmp;
@@ -115,11 +127,37 @@ __proto_ext_clear_host_dep(struct proto_ext_state *state, bool resolved_only)
 		if (resolved_only && !dep->dep.iface)
 			continue;
 
-		proto_ext_del_host_route(dep);
-		interface_remove_user(&dep->dep);
-		list_del(&dep->list);
-		free(dep);
+		proto_ext_free_dep(dep);
 	}
+}
+
+/* The id of a dependency is stored behind its interface name */
+static char *
+proto_ext_dep_id(struct proto_ext_dep *dep)
+{
+	return dep->interface + strlen(dep->interface) + 1;
+}
+
+static struct proto_ext_dep *
+proto_ext_find_dep(struct proto_ext_state *state, const char *id)
+{
+	struct proto_ext_dep *dep;
+
+	list_for_each_entry(dep, &state->deps, list)
+		if (!strcmp(proto_ext_dep_id(dep), id))
+			return dep;
+
+	return NULL;
+}
+
+static bool
+proto_ext_dep_same(struct proto_ext_dep *a, struct proto_ext_dep *b)
+{
+	int addrsize = a->v6 ? sizeof(a->host.in6) : sizeof(a->host.in);
+
+	return a->any == b->any && a->v6 == b->v6 &&
+	       !strcmp(a->interface, b->interface) &&
+	       (a->any || !memcmp(&a->host, &b->host, addrsize));
 }
 
 static void
@@ -367,6 +405,7 @@ enum {
 	NOTIFY_DNS_SEARCH,
 	NOTIFY_NEIGHBORS,
 	NOTIFY_NEIGHBORS6,
+	NOTIFY_ID,
 	__NOTIFY_LAST
 };
 
@@ -390,6 +429,7 @@ static const struct blobmsg_policy notify_attr[__NOTIFY_LAST] = {
 	[NOTIFY_DNS_SEARCH] = { .name = "dns_search", .type = BLOBMSG_TYPE_ARRAY },
 	[NOTIFY_NEIGHBORS]= {.name = "neighbor", .type = BLOBMSG_TYPE_ARRAY},
 	[NOTIFY_NEIGHBORS6]= {.name = "neighbor6", .type = BLOBMSG_TYPE_ARRAY},
+	[NOTIFY_ID] = { .name = "id", .type = BLOBMSG_TYPE_STRING },
 };
 
 static int
@@ -614,14 +654,15 @@ proto_ext_set_available(struct proto_ext_state *state, struct blob_attr **tb)
 static int
 proto_ext_add_host_dependency(struct proto_ext_state *state, struct blob_attr **tb)
 {
-	struct proto_ext_dep *dep;
+	struct proto_ext_dep *dep, *old = NULL;
 	const char *ifname = tb[NOTIFY_IFNAME] ? blobmsg_data(tb[NOTIFY_IFNAME]) : "";
 	const char *host = tb[NOTIFY_HOST] ? blobmsg_data(tb[NOTIFY_HOST]) : "";
+	const char *id = tb[NOTIFY_ID] ? blobmsg_data(tb[NOTIFY_ID]) : "";
 
 	if (state->sm == S_TEARDOWN || state->sm == S_SETUP_ABORT)
 		return UBUS_STATUS_PERMISSION_DENIED;
 
-	dep = calloc(1, sizeof(*dep) + strlen(ifname) + 1);
+	dep = calloc(1, sizeof(*dep) + strlen(ifname) + 1 + strlen(id) + 1);
 	if (!dep)
 		return UBUS_STATUS_UNKNOWN_ERROR;
 
@@ -638,13 +679,43 @@ proto_ext_add_host_dependency(struct proto_ext_state *state, struct blob_attr **
 
 	dep->proto = state;
 	strcpy(dep->interface, ifname);
+	strcpy(proto_ext_dep_id(dep), id);
+
+	if (id[0])
+		old = proto_ext_find_dep(state, id);
+
+	if (old && proto_ext_dep_same(old, dep)) {
+		free(dep);
+		return old->dep.iface ? 0 : UBUS_STATUS_NOT_FOUND;
+	}
 
 	dep->dep.cb = proto_ext_if_up_cb;
 	interface_add_user(&dep->dep, NULL);
-	list_add(&dep->list, &state->deps);
+
+	if (!old) {
+		list_add(&dep->list, &state->deps);
+		proto_ext_update_host_dep(dep);
+		if (!dep->dep.iface)
+			return UBUS_STATUS_NOT_FOUND;
+
+		return 0;
+	}
+
+	/*
+	 * Replace the dependency with the same id. The new one is not on the
+	 * list while it is resolved, so a target without a route does not make
+	 * the interface unavailable, and the old dependency is kept then.
+	 */
 	proto_ext_update_host_dep(dep);
-	if (!dep->dep.iface)
+	if (!dep->dep.iface) {
+		interface_remove_user(&dep->dep);
+		free(dep);
 		return UBUS_STATUS_NOT_FOUND;
+	}
+
+	list_add(&dep->list, &state->deps);
+	proto_ext_free_dep(old);
+	proto_ext_check_dependencies(state);
 
 	return 0;
 }
