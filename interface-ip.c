@@ -681,6 +681,10 @@ interface_add_addr_rules(struct device_addr *addr, bool enabled)
 	set_ip_source_policy(enabled, v6, IPRULE_PRIORITY_ADDR, &addr->addr,
 			     (v6) ? 128 : 32, addr->policy_table, NULL, NULL,
 			     true);
+
+	if (addr->flags & DEVADDR_OFFLINK)
+		return;
+
 	set_ip_source_policy(enabled, v6, IPRULE_PRIORITY_ADDR_MASK,
 			     &addr->addr, addr->mask, addr->policy_table, NULL,
 			     NULL, false);
