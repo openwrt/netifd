@@ -129,6 +129,7 @@ struct device_neighbor {
 struct device_addr {
 	struct vlist_node node;
 	bool enabled;
+	bool guard;
 	bool failed;
 	int index;
 	unsigned int policy_table;

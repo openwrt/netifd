@@ -680,6 +680,84 @@ interface_add_addr_rules(struct device_addr *addr, bool enabled)
 			     NULL, false);
 }
 
+/*
+ * A packet from dev for the prefix takes a main table route longer than
+ * sup_prefixlen; without one, it is rejected rather than sent back to dev.
+ */
+static bool
+interface_link_guard(struct device *dev, const union if_addr *addr,
+		     unsigned int mask, unsigned int priority,
+		     unsigned int sup_prefixlen, bool add)
+{
+	struct iprule lookup = {
+		.flags = IPRULE_INET6 | IPRULE_PRIORITY | IPRULE_IN | IPRULE_DEST |
+			 IPRULE_LOOKUP | IPRULE_SUP_PREFIXLEN,
+		.priority = priority,
+		.dest_addr = *addr,
+		.dest_mask = mask,
+		.sup_prefixlen = sup_prefixlen,
+	};
+	struct iprule reject = {
+		.flags = IPRULE_INET6 | IPRULE_PRIORITY | IPRULE_IN | IPRULE_DEST |
+			 IPRULE_ACTION,
+		.priority = priority + 1,
+		.dest_mask = mask,
+	};
+
+	if (!dev || !mask)
+		return false;
+
+	clear_if_addr(&lookup.dest_addr, mask);
+	reject.dest_addr = lookup.dest_addr;
+	strcpy(lookup.in_dev, dev->ifname);
+	strcpy(reject.in_dev, dev->ifname);
+	system_resolve_rt_table("main", &lookup.lookup);
+	system_resolve_iprule_action("unreachable", &reject.action);
+
+	if (add) {
+		system_add_iprule(&reject);
+		system_add_iprule(&lookup);
+	} else {
+		system_del_iprule(&lookup);
+		system_del_iprule(&reject);
+	}
+
+	return true;
+}
+
+static void
+interface_addr_guard(struct interface *iface, struct device_addr *addr, bool add)
+{
+	bool v6 = (addr->flags & DEVADDR_FAMILY) == DEVADDR_INET6;
+	struct device_route route = {
+		.flags = DEVADDR_INET4,
+		.metric = INT32_MAX,
+		.mask = addr->mask,
+		.addr = addr->addr,
+	};
+
+	if (!(addr->flags & DEVADDR_OFFLINK) || (addr->flags & DEVADDR_EXTERNAL))
+		return;
+
+	if (addr->mask >= (v6 ? 128 : 32))
+		return;
+
+	if (v6) {
+		/* a route of the whole prefix, such as a LAN assignment, is a target */
+		if (add != addr->guard &&
+		    interface_link_guard(iface->l3_dev.dev, &addr->addr, addr->mask,
+					 IPRULE_PRIORITY_OFFLINK, addr->mask - 1, add))
+			addr->guard = add;
+		return;
+	}
+
+	clear_if_addr(&route.addr, route.mask);
+	if (add)
+		system_add_route(NULL, &route);
+	else
+		system_del_route(NULL, &route);
+}
+
 static void
 interface_update_proto_addr(struct vlist_tree *tree,
 			    struct vlist_node *node_new,
@@ -769,22 +847,9 @@ interface_update_proto_addr(struct vlist_tree *tree,
 				if (!a_kept)
 					system_del_address(dev, a_old);
 
-				if (!(a_kept && (a_kept->flags & DEVADDR_OFFLINK)) &&
-				    (a_old->flags & DEVADDR_OFFLINK) && (a_old->mask < (v6 ? 128 : 32))) {
-					struct device_route route;
-
-					memset(&route, 0, sizeof(route));
-					route.flags = v6 ? DEVADDR_INET6 : DEVADDR_INET4;
-					route.metric = INT32_MAX;
-					route.mask = a_old->mask;
-					route.addr = a_old->addr;
-
-					clear_if_addr(&route.addr, route.mask);
-
-					/* Delete null-route */
-					system_del_route(NULL, &route);
-				}
-
+				/* each node adds its own rules, while the IPv4 null route is shared */
+				if (v6 || !(a_kept && (a_kept->flags & DEVADDR_OFFLINK)))
+					interface_addr_guard(iface, a_old, false);
 			}
 		}
 
@@ -796,6 +861,9 @@ interface_update_proto_addr(struct vlist_tree *tree,
 		 */
 		if (keep && !replace)
 			a_new->subnet = a_old->subnet;
+
+		if (keep)
+			a_new->guard = a_old->guard;
 
 		free(a_old->pclass);
 		free(a_old);
@@ -817,25 +885,7 @@ interface_update_proto_addr(struct vlist_tree *tree,
 			}
 
 			if (!keep) {
-				if (!(a_new->flags & DEVADDR_EXTERNAL) &&
-				    (a_new->flags & DEVADDR_OFFLINK) &&
-				    (a_new->mask < (v6 ? 128 : 32))) {
-					struct device_route route;
-
-					memset(&route, 0, sizeof(route));
-					route.flags = v6 ? DEVADDR_INET6 : DEVADDR_INET4;
-					route.metric = INT32_MAX;
-					route.mask = a_new->mask;
-					route.addr = a_new->addr;
-
-					clear_if_addr(&route.addr, route.mask);
-
-					/*
-					 * In case off link is specifed as address property
-					 * add null-route to avoid routing loops
-					 */
-					system_add_route(NULL, &route);
-				}
+				interface_addr_guard(iface, a_new, true);
 
 				if (a_new->policy_table)
 					interface_add_addr_rules(a_new, true);
@@ -1832,44 +1882,14 @@ void interface_ip_set_enabled(struct interface_ip_settings *ip, bool enabled)
 			if (iface->metric || addr->policy_table)
 				interface_handle_subnet_route(iface, addr, true);
 
-			if ((addr->flags & DEVADDR_OFFLINK) && (addr->mask < (v6 ? 128 : 32))) {
-				struct device_route route;
-
-				memset(&route, 0, sizeof(route));
-				route.flags = v6 ? DEVADDR_INET6 : DEVADDR_INET4;
-				route.metric = INT32_MAX;
-				route.mask = addr->mask;
-				route.addr = addr->addr;
-
-				clear_if_addr(&route.addr, route.mask);
-
-				/*
-				 * In case off link is specifed as address property
-				 * add null-route to avoid routing loops
-				 */
-				system_add_route(NULL, &route);
-			}
+			interface_addr_guard(iface, addr, true);
 
 			if (addr->policy_table)
 				interface_add_addr_rules(addr, true);
 		} else {
 			interface_handle_subnet_route(iface, addr, false);
 			system_del_address(dev, addr);
-
-			if ((addr->flags & DEVADDR_OFFLINK) && (addr->mask < (v6 ? 128 : 32))) {
-				struct device_route route;
-
-				memset(&route, 0, sizeof(route));
-				route.flags = v6 ? DEVADDR_INET6 : DEVADDR_INET4;
-				route.metric = INT32_MAX;
-				route.mask = addr->mask;
-				route.addr = addr->addr;
-
-				clear_if_addr(&route.addr, route.mask);
-
-				/* Delete null-route */
-				system_del_route(NULL, &route);
-			}
+			interface_addr_guard(iface, addr, false);
 
 			if (addr->policy_table)
 				interface_add_addr_rules(addr, false);
