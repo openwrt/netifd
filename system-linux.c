@@ -1533,12 +1533,18 @@ int system_bonding_set_port(struct device *dev, struct device *port, bool add, b
 
 int system_if_resolve(struct device *dev)
 {
-	struct ifreq ifr;
+	char buf[16];
 
-	if (system_device_ifreq(&ifr, dev->ifname, SIOCGIFINDEX))
+	/*
+	 * Don't use SIOCGIFINDEX here: for a device that does not exist (yet),
+	 * the kernel tries to autoload the modules "netdev-<ifname>" and
+	 * "<ifname>" first (dev_load()), which blocks netifd until the modprobe
+	 * usermode helper has run twice.
+	 */
+	if (system_get_dev_sysfs("ifindex", dev->ifname, buf, sizeof(buf)))
 		return 0;
 
-	return ifr.ifr_ifindex;
+	return strtoul(buf, NULL, 0);
 }
 
 static int system_if_flags(const char *ifname, unsigned add, unsigned rem)
