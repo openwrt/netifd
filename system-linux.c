@@ -636,6 +636,11 @@ static void system_bridge_set_bpdu_filter(struct device *dev, const char *val)
 	system_set_dev_sysfs("brport/bpdu_filter", dev->ifname, val);
 }
 
+static void system_bridge_set_root_block(struct device *dev, const char *val)
+{
+	system_set_dev_sysfs("brport/root_block", dev->ifname, val);
+}
+
 static void system_bridge_set_isolated(struct device *dev, const char *val)
 {
 	system_set_dev_sysfs("brport/isolated", dev->ifname, val);
@@ -1145,6 +1150,10 @@ int system_bridge_addif(struct device *bridge, struct device *dev)
 
 	if (dev->bpdu_filter)
 		system_bridge_set_bpdu_filter(dev, dev->bpdu_filter ? "1" : "0");
+
+	if (dev->settings.flags & DEV_OPT_ROOT_BLOCK &&
+	    dev->settings.root_block)
+		system_bridge_set_root_block(dev, "1");
 
 	return ret;
 }
