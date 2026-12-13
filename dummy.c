@@ -107,6 +107,7 @@ static struct device_type dummy_device_type = {
 	.create = dummy_create,
 	.config_init = dummy_config_init,
 	.free = dummy_free,
+	.link_deleted = device_link_deleted_restart,
 };
 
 static void __init dummy_device_type_init(void)

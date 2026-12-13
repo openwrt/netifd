@@ -65,6 +65,7 @@ static struct device_type vrf_device_type = {
 	.config_init = vrf_config_init,
 	.reload = vrf_reload,
 	.free = vrf_free,
+	.link_deleted = device_link_deleted_restart,
 	.dump_info = vrf_dump_info,
 };
 

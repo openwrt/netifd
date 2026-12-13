@@ -252,6 +252,7 @@ static struct device_type macvlan_device_type = {
 	.config_init = macvlan_config_init,
 	.reload = macvlan_reload,
 	.free = macvlan_free,
+	.link_deleted = device_link_deleted_restart,
 	.dump_info = macvlan_dump_info,
 };
 

@@ -445,6 +445,7 @@ static struct device_type vlan8021ad_device_type = {
 	.config_init = vlandev_config_init,
 	.reload = vlandev_reload,
 	.free = vlandev_free,
+	.link_deleted = device_link_deleted_restart,
 	.dump_info = vlandev_dump_info,
 };
 
@@ -455,6 +456,7 @@ static struct device_type vlan8021q_device_type = {
 	.config_init = vlandev_config_init,
 	.reload = vlandev_reload,
 	.free = vlandev_free,
+	.link_deleted = device_link_deleted_restart,
 	.dump_info = vlandev_dump_info,
 };
 

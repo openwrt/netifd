@@ -229,6 +229,7 @@ static struct device_type veth_device_type = {
 	.config_init = veth_config_init,
 	.reload = veth_reload,
 	.free = veth_free,
+	.link_deleted = device_link_deleted_restart,
 	.dump_info = veth_dump_info,
 };
 
