@@ -1168,29 +1168,52 @@ notify_action_unprivileged(uint32_t action)
 	}
 }
 
-static int
-netifd_iface_notify_proto(struct ubus_context *ctx, struct ubus_object *obj,
-			  struct ubus_request_data *req, const char *method,
-			  struct blob_attr *msg)
+static const struct blobmsg_policy notify_data_policy = {
+	.name = "data",
+	.type = BLOBMSG_TYPE_UNSPEC,
+};
+
+static bool
+netifd_notify_proto_unpriv_allowed(struct blob_attr *msg)
 {
-	struct interface *iface;
-	struct blob_attr *action;
-
-	iface = container_of(obj, struct interface, ubus);
-
-	if (!iface->proto || !iface->proto->notify)
-		return UBUS_STATUS_NOT_SUPPORTED;
+	struct blob_attr *action, *data;
 
 	/*
 	 * Running and killing commands is only for the protocol handlers,
 	 * which netifd runs as root. A message without an action is
 	 * rejected by the handler.
 	 */
-	if (!netifd_caller_is_root(req)) {
-		blobmsg_parse_attr(&notify_action_policy, 1, &action, msg);
-		if (action && !notify_action_unprivileged(blobmsg_get_u32(action)))
-			return UBUS_STATUS_PERMISSION_DENIED;
-	}
+	blobmsg_parse_attr(&notify_action_policy, 1, &action, msg);
+	if (action && !notify_action_unprivileged(blobmsg_get_u32(action)))
+		return false;
+
+	/*
+	 * netifd publishes the data of an interface in the interface dump,
+	 * and root services take it as their configuration: odhcpd applies
+	 * it to any of its interfaces (named by an "interface" key), e.g. the
+	 * DNS servers it announces on the LAN and the directory it writes its
+	 * hosts file to; firewall4 takes the zone and rules from it.
+	 */
+	blobmsg_parse_attr(&notify_data_policy, 1, &data, msg);
+
+	return !data;
+}
+
+static int
+netifd_iface_notify_proto(struct ubus_context *ctx, struct ubus_object *obj,
+			  struct ubus_request_data *req, const char *method,
+			  struct blob_attr *msg)
+{
+	struct interface *iface;
+
+	iface = container_of(obj, struct interface, ubus);
+
+	if (!iface->proto || !iface->proto->notify)
+		return UBUS_STATUS_NOT_SUPPORTED;
+
+	if (!netifd_caller_is_root(req) &&
+	    !netifd_notify_proto_unpriv_allowed(msg))
+		return UBUS_STATUS_PERMISSION_DENIED;
 
 	return iface->proto->notify(iface->proto, msg);
 }
