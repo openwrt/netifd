@@ -80,6 +80,7 @@
 #include <linux/ethtool_netlink.h>
 
 #include "netifd.h"
+#include "config.h"
 #include "device.h"
 #include "system.h"
 #include "utils.h"
@@ -2514,6 +2515,23 @@ system_set_ethtool_pause(struct device *dev, struct device_settings *s)
 	ioctl(sock_ioctl, SIOCETHTOOL, &ifr);
 }
 
+static int
+system_get_ethtool_eee(struct device *dev, struct ethtool_eee *eeecmd)
+{
+	struct ifreq ifr = {
+		.ifr_data = (caddr_t)eeecmd,
+	};
+
+	memset(eeecmd, 0, sizeof(*eeecmd));
+	eeecmd->cmd = ETHTOOL_GEEE;
+	strncpy(ifr.ifr_name, dev->ifname, sizeof(ifr.ifr_name) - 1);
+
+	if (ioctl(sock_ioctl, SIOCETHTOOL, &ifr) != 0)
+		return -1;
+
+	return 0;
+}
+
 static void
 system_set_ethtool_eee_settings(struct device *dev, struct device_settings *s)
 {
@@ -2522,9 +2540,14 @@ system_set_ethtool_eee_settings(struct device *dev, struct device_settings *s)
 		.ifr_data = (caddr_t)&eeecmd,
 	};
 
-	memset(&eeecmd, 0, sizeof(eeecmd));
+	if (system_get_ethtool_eee(dev, &eeecmd) != 0) {
+		netifd_log_message(L_WARNING, "cannot get eee for device %s", dev->ifname);
+		return;
+	}
+
 	eeecmd.cmd = ETHTOOL_SEEE;
 	eeecmd.eee_enabled = s->eee;
+	eeecmd.tx_lpi_enabled = s->eee;
 	strncpy(ifr.ifr_name, dev->ifname, sizeof(ifr.ifr_name) - 1);
 
 	if (ioctl(sock_ioctl, SIOCETHTOOL, &ifr) != 0)
@@ -2901,6 +2924,7 @@ system_set_ethtool_settings_after_up(struct device *dev, struct device_settings 
 void
 system_if_get_settings(struct device *dev, struct device_settings *s)
 {
+	struct ethtool_eee eeecmd;
 	struct ifreq ifr;
 	char buf[10];
 	int ret;
@@ -3062,6 +3086,11 @@ system_if_get_settings(struct device *dev, struct device_settings *s)
 	if (ret >= 0) {
 		s->gro = ret;
 		s->flags |= DEV_OPT_GRO;
+	}
+
+	if (system_get_ethtool_eee(dev, &eeecmd) == 0 && eeecmd.supported) {
+		s->eee = !!eeecmd.eee_enabled;
+		s->flags |= DEV_OPT_EEE;
 	}
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6,1,0)
@@ -3894,6 +3923,7 @@ system_if_dump_info(struct device *dev, struct blob_buf *b)
 	struct ifreq ifr = {
 		.ifr_data = (caddr_t)&ecmd,
 	};
+	struct ethtool_eee eeecmd;
 	__s8 nwords;
 	void *c, *d;
 	char *s;
@@ -3980,6 +4010,27 @@ system_if_dump_info(struct device *dev, struct blob_buf *b)
 		ethtool_feature_value(dev->ifname, "hw-tc-offload"));
 
 	system_add_devtype(b, dev->ifname);
+
+	/* Add EEE status if supported by hardware */
+	if (system_get_ethtool_eee(dev, &eeecmd) == 0 && eeecmd.supported) {
+		int def = config_get_default_eee(dev->ifname);
+		bool eee_default;
+
+		if (def >= 0)
+			eee_default = !!def;
+		else if (dev->orig_settings.valid_flags & DEV_OPT_EEE)
+			eee_default = dev->orig_settings.eee;
+		else
+			/* Device not brought up yet; live state is the default */
+			eee_default = !!eeecmd.eee_enabled;
+
+		c = blobmsg_open_table(b, "eee-status");
+		blobmsg_add_u8(b, "enabled", !!eeecmd.eee_enabled);
+		blobmsg_add_u8(b, "active", !!eeecmd.eee_active);
+		blobmsg_add_u8(b, "tx-lpi", !!eeecmd.tx_lpi_enabled);
+		blobmsg_add_u8(b, "default", eee_default);
+		blobmsg_close_table(b, c);
+	}
 
 	/* Add PSE (PoE) status if available */
 	{
