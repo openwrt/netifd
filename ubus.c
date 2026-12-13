@@ -38,6 +38,53 @@ netifd_caller_is_root(struct ubus_request_data *req)
 	return req->acl.user && !strcmp(req->acl.user, "root");
 }
 
+/*
+ * blobmsg_parse() only checks the top-level attributes of a request. The
+ * handlers walk nested arrays and tables (addresses, routes, data, tunnel
+ * settings) element by element, so check every nested element before the
+ * request is used: an element whose header claims more than it holds
+ * would make netifd read past the received message.
+ */
+#define NETIFD_UBUS_MAX_DEPTH	16
+
+static bool
+netifd_ubus_nested_valid(struct blob_attr *attr, int depth)
+{
+	struct blob_attr *cur;
+	size_t rem;
+
+	if (blobmsg_type(attr) != BLOBMSG_TYPE_ARRAY &&
+	    blobmsg_type(attr) != BLOBMSG_TYPE_TABLE)
+		return true;
+
+	if (depth >= NETIFD_UBUS_MAX_DEPTH)
+		return false;
+
+	/* length, name and string termination of every element */
+	if (blobmsg_check_array(attr, BLOBMSG_TYPE_UNSPEC) < 0)
+		return false;
+
+	blobmsg_for_each_attr(cur, attr, rem)
+		if (!netifd_ubus_nested_valid(cur, depth + 1))
+			return false;
+
+	return true;
+}
+
+static bool
+netifd_ubus_msg_valid(struct blob_attr *msg)
+{
+	struct blob_attr *cur;
+	size_t rem;
+
+	blob_for_each_attr(cur, msg, rem)
+		if (!blobmsg_check_attr_len(cur, false, rem) ||
+		    !netifd_ubus_nested_valid(cur, 0))
+			return false;
+
+	return true;
+}
+
 /* global object */
 
 static int
@@ -243,6 +290,9 @@ netifd_add_dynamic(struct ubus_context *ctx, struct ubus_object *obj,
 	struct blob_attr *tb[__DI_MAX];
 	struct interface *iface;
 	struct blob_attr *config;
+
+	if (!netifd_ubus_msg_valid(msg))
+		return UBUS_STATUS_INVALID_ARGUMENT;
 
 	blobmsg_parse_attr(dynamic_policy, __DI_MAX, tb, msg);
 
@@ -1210,6 +1260,9 @@ netifd_iface_notify_proto(struct ubus_context *ctx, struct ubus_object *obj,
 
 	if (!iface->proto || !iface->proto->notify)
 		return UBUS_STATUS_NOT_SUPPORTED;
+
+	if (!netifd_ubus_msg_valid(msg))
+		return UBUS_STATUS_INVALID_ARGUMENT;
 
 	if (!netifd_caller_is_root(req) &&
 	    !netifd_notify_proto_unpriv_allowed(msg))
