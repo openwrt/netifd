@@ -136,6 +136,105 @@ static const struct blobmsg_policy dynamic_policy[__DI_MAX] = {
 	[DI_NAME] = { .name = "name", .type = BLOBMSG_TYPE_STRING },
 };
 
+static const struct blobmsg_policy dynamic_proto_policy = {
+	.name = "proto",
+	.type = BLOBMSG_TYPE_STRING,
+};
+
+static bool
+netifd_dynamic_unpriv_option(const struct proto_handler *h, const char *name)
+{
+	struct blob_attr *cur;
+	size_t rem;
+
+	if (!strcmp(name, "name") || !strcmp(name, "ifname") ||
+	    !strcmp(name, "proto"))
+		return true;
+
+	blobmsg_for_each_attr(cur, h->unpriv_options, rem)
+		if (!strcmp(name, blobmsg_get_string(cur)))
+			return true;
+
+	return false;
+}
+
+/*
+ * A caller other than root may only add an interface with a protocol
+ * whose handler declares which of its options such callers may set.
+ */
+static bool
+netifd_dynamic_unpriv_allowed(const char *name, struct blob_attr *msg)
+{
+	/* like the UCI section names of configured interfaces */
+	static const char name_chars[] =
+		"abcdefghijklmnopqrstuvwxyz"
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		"0123456789_";
+	/* the protocol handlers are shell scripts, keep values to plain words */
+	static const char word_chars[] =
+		"abcdefghijklmnopqrstuvwxyz"
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		"0123456789_.:/@-";
+	const struct proto_handler *h;
+	struct blob_attr *cur, *prev, *proto;
+	struct interface *iface;
+	const char *str;
+	size_t rem, prem;
+
+	if (!name[0] || name[strspn(name, name_chars)])
+		return false;
+
+	blobmsg_parse_attr(&dynamic_proto_policy, 1, &proto, msg);
+	if (!proto)
+		return false;
+
+	h = get_proto_handler(blobmsg_get_string(proto));
+	if (!h || !h->unpriv_options)
+		return false;
+
+	/*
+	 * Never replace a configured interface, or one added with another
+	 * protocol. ppp6-up adds the same dynamic interface on every connect.
+	 */
+	iface = vlist_find(&interfaces, name, iface, node);
+	if (iface && (!iface->dynamic || iface->proto_handler != h))
+		return false;
+
+	blobmsg_for_each_attr(cur, msg, rem) {
+		if (!blobmsg_check_attr(cur, true))
+			return false;
+
+		if (!netifd_dynamic_unpriv_option(h, blobmsg_name(cur)))
+			return false;
+
+		/* the parsers use the first of duplicate options, refuse them */
+		blobmsg_for_each_attr(prev, msg, prem) {
+			if (prev == cur)
+				break;
+			if (!strcmp(blobmsg_name(prev), blobmsg_name(cur)))
+				return false;
+		}
+
+		switch (blobmsg_type(cur)) {
+		case BLOBMSG_TYPE_INT8:
+		case BLOBMSG_TYPE_INT16:
+		case BLOBMSG_TYPE_INT32:
+		case BLOBMSG_TYPE_INT64:
+			break;
+		case BLOBMSG_TYPE_STRING:
+			/* no words which a command could take as an option */
+			str = blobmsg_get_string(cur);
+			if (str[0] == '-' || str[strspn(str, word_chars)])
+				return false;
+			break;
+		default:
+			return false;
+		}
+	}
+
+	return true;
+}
+
 static int
 netifd_add_dynamic(struct ubus_context *ctx, struct ubus_object *obj,
 		      struct ubus_request_data *req, const char *method,
@@ -151,6 +250,10 @@ netifd_add_dynamic(struct ubus_context *ctx, struct ubus_object *obj,
 		return UBUS_STATUS_INVALID_ARGUMENT;
 
 	const char *name = blobmsg_get_string(tb[DI_NAME]);
+
+	if (!netifd_caller_is_root(req) &&
+	    !netifd_dynamic_unpriv_allowed(name, msg))
+		return UBUS_STATUS_PERMISSION_DENIED;
 
 	iface = interface_alloc(name, msg, true);
 	if (!iface)

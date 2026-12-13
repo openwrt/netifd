@@ -71,6 +71,13 @@ struct proto_handler {
 	void (*config_load)(const struct proto_handler *h,
 		struct uci_section *s, struct blob_buf *b);
 
+	/*
+	 * Options a caller other than root may set when it adds a dynamic
+	 * interface with this protocol (blobmsg array of strings). NULL if
+	 * such callers may not add interfaces with this protocol.
+	 */
+	struct blob_attr *unpriv_options;
+
 	struct interface_proto_state *(*attach)(const struct proto_handler *h,
 		struct interface *iface, struct blob_attr *attr);
 };
@@ -78,6 +85,7 @@ struct proto_handler {
 extern const struct uci_blob_param_list proto_ip_attr;
 
 void add_proto_handler(struct proto_handler *p);
+const struct proto_handler *get_proto_handler(const char *name);
 void proto_init_interface(struct interface *iface, struct blob_attr *attr);
 void proto_attach_interface(struct interface *iface, const char *proto_name);
 int interface_proto_event(struct interface_proto_state *proto,
