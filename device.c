@@ -955,6 +955,15 @@ void device_link_deleted(struct device *dev)
 		dev->type->link_deleted(dev);
 }
 
+void device_link_deleted_restart(struct device *dev)
+{
+	if (dev->external || !dev->active)
+		return;
+
+	D(DEVICE, "Device '%s' was deleted by another process, restarting it", dev->ifname);
+	device_restart(dev);
+}
+
 int device_init_virtual(struct device *dev, struct device_type *type, const char *name)
 {
 	assert(dev);
