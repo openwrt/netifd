@@ -581,7 +581,7 @@ static const struct proto_handler no_proto = {
 	.attach = default_proto_attach,
 };
 
-static const struct proto_handler *
+const struct proto_handler *
 get_proto_handler(const char *name)
 {
 	struct proto_handler *proto;
