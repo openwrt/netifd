@@ -64,8 +64,11 @@ proto_ext_update_host_dep(struct proto_ext_dep *dep)
 			goto out;
 	}
 
+	/* Without a target interface, never route the host through the interface itself */
 	if (!dep->any)
-		iface = interface_ip_add_target_route(&dep->host, dep->v6, iface, false);
+		iface = interface_ip_add_target_route(&dep->host, dep->v6,
+						      iface ? iface : dep->proto->proto.iface,
+						      !iface);
 
 	if (!iface)
 		goto out;
