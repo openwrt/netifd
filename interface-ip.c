@@ -1073,6 +1073,18 @@ host_route_restore(struct vlist_tree *routes, struct device *dev,
 	}
 }
 
+bool
+interface_ip_host_route_failed(struct interface *iface, union if_addr *addr, bool v6)
+{
+	struct device_route *route;
+
+	vlist_for_each_element(&iface->host_routes, route, node)
+		if (host_route_match(route, addr, v6) && route->failed)
+			return true;
+
+	return false;
+}
+
 void
 interface_ip_del_host_route(struct interface *iface, union if_addr *addr, bool v6)
 {
