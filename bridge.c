@@ -1194,6 +1194,7 @@ static int
 bridge_enable_member(struct bridge_member *bm)
 {
 	struct bridge_state *bst = bm->bst;
+	bool added_early = false;
 	struct device *dev;
 	int ret;
 
@@ -1209,6 +1210,22 @@ bridge_enable_member(struct bridge_member *bm)
 		bm->dev.dev->settings.ipv6 = 0;
 		bm->dev.dev->settings.flags |= DEV_OPT_IPV6;
 		bm->set_ipv6 = true;
+	}
+
+	/*
+	 * Add a member that exists already to the bridge before bringing it
+	 * up, so it is never up outside the bridge: there, with IPv6 disabled,
+	 * it would be a standalone device for a moment. Devices that are only
+	 * created when claimed, and members that have to authenticate first,
+	 * are added after the claim.
+	 */
+	dev = bm->dev.dev;
+	if (!bm->active && !dev->settings.auth) {
+		device_set_ifindex(dev, system_if_resolve(dev));
+		if (dev->ifindex && !system_bridge_addif(&bst->dev, dev)) {
+			bm->active = true;
+			added_early = true;
+		}
 	}
 
 	ret = device_claim(&bm->dev);
@@ -1239,6 +1256,10 @@ bridge_enable_member(struct bridge_member *bm)
 	return 0;
 
 error:
+	if (added_early) {
+		system_bridge_delif(&bst->dev, bm->dev.dev);
+		bm->active = false;
+	}
 	bst->n_failed++;
 	bm->present = false;
 	bst->n_present--;
