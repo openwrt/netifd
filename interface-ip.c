@@ -244,7 +244,7 @@ __find_ip_route_target(struct interface_ip_settings *ip, union if_addr *a,
 	}
 }
 
-static bool
+bool
 interface_ip_find_addr_target(struct interface *iface, union if_addr *a, bool v6)
 {
 	return __find_ip_addr_target(&iface->proto_ip, a, v6) ||

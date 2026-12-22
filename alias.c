@@ -133,6 +133,7 @@ alias_device_create(const char *name, struct device_type *devtype,
 	avl_insert(&aliases, &alias->avl);
 	alias->dep.alias = true;
 	alias->dep.cb = alias_device_cb;
+	alias->dep.owner = &alias->dev;
 	device_check_state(&alias->dev);
 
 	return &alias->dev;

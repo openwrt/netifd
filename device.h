@@ -241,6 +241,7 @@ struct device_user {
 	uint8_t ev_idx[__DEV_EVENT_MAX];
 
 	struct device *dev;
+	struct device *owner;
 	void (*cb)(struct device_user *, enum device_event);
 };
 
@@ -505,6 +506,7 @@ static inline struct device *device_get(const char *name, int create)
 
 void device_add_user(struct device_user *dep, struct device *dev);
 void device_remove_user(struct device_user *dep);
+bool device_has_lower(struct device *dev, struct device *lower, bool include_bridge);
 const char *device_event_name(enum device_event ev);
 void __device_broadcast_event(struct device *dev, enum device_event ev);
 #define device_broadcast_event(dev, ev) do {					\

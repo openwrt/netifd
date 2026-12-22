@@ -229,8 +229,10 @@ simple_device_set_state(struct device *dev, bool state)
 	pdev = dev->parent.dev;
 	if (state && !pdev) {
 		pdev = system_if_get_parent(dev);
-		if (pdev)
+		if (pdev) {
+			dev->parent.owner = dev;
 			device_add_user(&dev->parent, pdev);
+		}
 	}
 
 	if (pdev) {
@@ -1259,6 +1261,44 @@ void device_add_user(struct device_user *dep, struct device *dev)
 		return;
 
 	__device_add_user(dep, dev);
+}
+
+static bool
+__device_has_lower(struct device *dev, struct device *lower,
+		   bool include_bridge, int depth)
+{
+	struct device_user *dep;
+
+	if (!dev || !lower || depth > 8)
+		return false;
+
+	if (dev == lower)
+		return true;
+
+	list_for_each_entry(dep, &lower->users.list, list.list) {
+		if (!dep->owner)
+			continue;
+		if (!include_bridge && dep->owner->type &&
+		    dep->owner->type->bridge_capability)
+			continue;
+		if (__device_has_lower(dev, dep->owner, include_bridge, depth + 1))
+			return true;
+	}
+
+	list_for_each_entry(dep, &lower->aliases.list, list.list) {
+		if (!dep->owner)
+			continue;
+		if (__device_has_lower(dev, dep->owner, include_bridge, depth + 1))
+			return true;
+	}
+
+	return false;
+}
+
+bool
+device_has_lower(struct device *dev, struct device *lower, bool include_bridge)
+{
+	return __device_has_lower(dev, lower, include_bridge, 0);
 }
 
 static void
