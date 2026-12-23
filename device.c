@@ -239,6 +239,13 @@ simple_device_set_state(struct device *dev, bool state)
 		else
 			device_release(&dev->parent);
 
+		/* the peer of a veth counts as its parent and can be in another netns */
+		if (ret < 0 && !system_if_resolve(pdev)) {
+			device_remove_user(&dev->parent);
+			pdev = NULL;
+			ret = 0;
+		}
+
 		if (ret < 0)
 			return ret;
 	}
