@@ -994,6 +994,9 @@ __interface_update_route(struct interface_ip_settings *ip,
 			(route_old->mtu == route_new->mtu) && (route_old->type == route_new->type) &&
 			(route_old->proto == route_new->proto) && !route_old->failed;
 
+	if (node_old && node_new)
+		route_new->last = route_old->last;
+
 	if (node_old) {
 		if (!(route_old->flags & DEVADDR_EXTERNAL) && route_old->enabled && !keep) {
 			system_del_route(dev, route_old);
@@ -2044,12 +2047,33 @@ interface_host_routes_refresh(struct interface *iface)
 	}
 }
 
+/* Two routers on a link give two routes for the same target and metric, which
+ * replace each other within each update. Only what is left at its end counts. */
+static void
+interface_ip_check_routes(struct interface_ip_settings *ip)
+{
+	struct device_route *route;
+
+	vlist_for_each_element(&ip->route, route, node) {
+		if (memcmp(&route->nexthop, &route->last.nexthop, sizeof(route->nexthop)) ||
+		    route->mtu != route->last.mtu || route->type != route->last.type ||
+		    route->proto != route->last.proto)
+			ip->iface->updated |= IUF_ROUTE;
+
+		route->last.nexthop = route->nexthop;
+		route->last.mtu = route->mtu;
+		route->last.type = route->type;
+		route->last.proto = route->proto;
+	}
+}
+
 void
 interface_ip_update_complete(struct interface_ip_settings *ip)
 {
 	vlist_simple_flush(&ip->dns_servers);
 	vlist_simple_flush(&ip->dns_search);
 	vlist_flush(&ip->route);
+	interface_ip_check_routes(ip);
 	vlist_flush(&ip->addr);
 	vlist_flush(&ip->prefix);
 	vlist_flush(&ip->neighbor);

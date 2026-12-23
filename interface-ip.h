@@ -106,6 +106,14 @@ struct device_route {
 	unsigned int proto;
 	time_t valid_until;
 
+	/* the route that the last update left for this target and metric */
+	struct {
+		union if_addr nexthop;
+		int mtu;
+		unsigned int type;
+		unsigned int proto;
+	} last;
+
 	/* must be last */
 	enum device_addr_flags flags;
 	int metric; /* there can be multiple routes to the same target */
