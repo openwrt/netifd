@@ -1836,7 +1836,7 @@ static void system_bridge_vlan_snooping_put(struct nl_msg *msg, const struct bri
 }
 
 static int system_bridge_link_set(struct device *bridge, struct bridge_config *cfg,
-				  uint16_t flags)
+				  uint16_t flags, bool set_vlan_filtering)
 {
 	struct nlattr *linkinfo, *data;
 	struct nl_msg *msg;
@@ -1864,7 +1864,8 @@ static int system_bridge_link_set(struct device *bridge, struct bridge_config *c
 
 	system_bridge_mcast_put(msg, cfg, &bridge_mcast_link_attrs);
 
-	nla_put_u8(msg, IFLA_BR_VLAN_FILTERING, !!cfg->vlan_filtering);
+	if (set_vlan_filtering)
+		nla_put_u8(msg, IFLA_BR_VLAN_FILTERING, !!cfg->vlan_filtering);
 	system_bridge_vlan_snooping_put(msg, cfg);
 	nla_put_u16(msg, IFLA_BR_PRIORITY, cfg->priority);
 	nla_put_u32(msg, IFLA_BR_HELLO_TIME, sec_to_jiffies(cfg->hello_time));
@@ -1887,11 +1888,16 @@ int system_bridge_addbr(struct device *bridge, struct bridge_config *cfg)
 {
 	int rv;
 
-	rv = system_bridge_link_set(bridge, cfg, NLM_F_CREATE | NLM_F_EXCL);
+	/* a new bridge starts with vlan filtering off */
+	rv = system_bridge_link_set(bridge, cfg, NLM_F_CREATE | NLM_F_EXCL,
+				    cfg->vlan_filtering);
 	/* another process (hostapd) can create the bridge while netifd has none */
 	if (rv == -NLE_EXIST) {
 		D(SYSTEM, "Bridge '%s' exists, applying its configuration", bridge->ifname);
-		rv = system_bridge_link_set(bridge, cfg, NLM_F_CREATE);
+		rv = system_bridge_link_set(bridge, cfg, NLM_F_CREATE, true);
+		/* a kernel built without vlan filtering refuses even 0 */
+		if (rv == -NLE_OPNOTSUPP && !cfg->vlan_filtering)
+			rv = system_bridge_link_set(bridge, cfg, NLM_F_CREATE, false);
 	}
 
 	if (rv)
