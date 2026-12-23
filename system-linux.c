@@ -2808,9 +2808,9 @@ static int system_pse_set(struct device *dev, struct device_settings *s)
 static void
 system_set_ethtool_settings(struct device *dev, struct device_settings *s)
 {
-	struct {
+	union {
 		struct ethtool_link_settings req;
-		__u32 link_mode_data[3 * 127];
+		__u8 buf[sizeof(struct ethtool_link_settings) + 3 * 127 * sizeof(__u32)];
 	} ecmd;
 	struct ifreq ifr = {
 		.ifr_data = (caddr_t)&ecmd,
@@ -2849,8 +2849,8 @@ system_set_ethtool_settings(struct device *dev, struct device_settings *s)
 		return;
 
 	nwords = ecmd.req.link_mode_masks_nwords;
-	supported = &ecmd.link_mode_data[0];
-	advertising = &ecmd.link_mode_data[nwords];
+	supported = &ecmd.req.link_mode_masks[0];
+	advertising = &ecmd.req.link_mode_masks[nwords];
 	memcpy(advertising, supported, sizeof(__u32) * nwords);
 
 	for (i = 0; i < ARRAY_SIZE(ethtool_modes); i++) {
@@ -3660,9 +3660,9 @@ system_add_devtype(struct blob_buf *b, const char *ifname)
 static int32_t
 ethtool_feature_count(const char *ifname)
 {
-	struct {
+	union {
 		struct ethtool_sset_info hdr;
-		uint32_t buf;
+		uint8_t buf[sizeof(struct ethtool_sset_info) + sizeof(uint32_t)];
 	} req = {
 		.hdr = {
 			.cmd = ETHTOOL_GSSET_INFO,
@@ -3682,7 +3682,7 @@ ethtool_feature_count(const char *ifname)
 	if (!req.hdr.sset_mask)
 		return 0;
 
-	return req.buf;
+	return req.hdr.data[0];
 }
 
 static int32_t
@@ -3887,9 +3887,9 @@ system_if_dump_info(struct device *dev, struct blob_buf *b)
 {
 	__u32 *supported, *advertising, *lp_advertising;
 	bool rx_pause = false, tx_pause = false, pause_autoneg;
-	struct {
+	union {
 		struct ethtool_link_settings req;
-		__u32 link_mode_data[3 * 127];
+		__u8 buf[sizeof(struct ethtool_link_settings) + 3 * 127 * sizeof(__u32)];
 	} ecmd;
 	struct ifreq ifr = {
 		.ifr_data = (caddr_t)&ecmd,
@@ -3917,9 +3917,9 @@ system_if_dump_info(struct device *dev, struct blob_buf *b)
 		return -EIO;
 
 	nwords = ecmd.req.link_mode_masks_nwords;
-	supported = &ecmd.link_mode_data[0];
-	advertising = &ecmd.link_mode_data[nwords];
-	lp_advertising = &ecmd.link_mode_data[2 * nwords];
+	supported = &ecmd.req.link_mode_masks[0];
+	advertising = &ecmd.req.link_mode_masks[nwords];
+	lp_advertising = &ecmd.req.link_mode_masks[2 * nwords];
 
 	c = blobmsg_open_array(b, "link-advertising");
 	system_add_link_modes(nwords, b, advertising);
