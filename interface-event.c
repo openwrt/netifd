@@ -87,6 +87,7 @@ run_cmd(const char *ifname, const char *device, enum interface_event event,
 static void
 call_hotplug(void)
 {
+	enum interface_update_flags updated;
 	const char *device = NULL;
 	if (stopped || list_empty(&pending))
 		return;
@@ -100,7 +101,9 @@ call_hotplug(void)
 
 	D(SYSTEM, "Call hotplug handler for interface '%s', event '%s' (%s)",
 	current->name, eventnames[current_ev], device ? device : "none");
-	run_cmd(current->name, device, current_ev, current->updated);
+	updated = current->hotplug_updated;
+	current->hotplug_updated = 0;
+	run_cmd(current->name, device, current_ev, updated);
 }
 
 static void
@@ -149,6 +152,10 @@ interface_queue_event(struct interface *iface, enum interface_event ev)
 	/* no hotplug.d calls for link up */
 	if (ev == IFEV_LINK_UP)
 		return;
+
+	/* the next update clears iface->updated, even if this event is still queued */
+	if (ev == IFEV_UPDATE)
+		iface->hotplug_updated |= iface->updated;
 
 	if (current == iface) {
 		/* an event for iface is being processed */

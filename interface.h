@@ -105,6 +105,7 @@ struct interface {
 	struct vlist_node node;
 	struct list_head hotplug_list;
 	enum interface_event hotplug_ev;
+	enum interface_update_flags hotplug_updated;
 
 	const char *name;
 	const char *device;
