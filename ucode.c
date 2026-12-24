@@ -85,6 +85,9 @@ uc_netifd_device_set(uc_vm_t *vm, size_t nargs)
 		return NULL;
 
 	if (prop_get_bool(data, "isolate", &bval)) {
+		if (dev->wireless_bridge_isolate != bval)
+			dev->wireless_bridge_isolate_changed = true;
+		dev->wireless_bridge_isolate = bval;
 		dev->settings.flags |= DEV_OPT_ISOLATE;
 		dev->settings.isolate = bval;
 	}
