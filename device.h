@@ -351,6 +351,9 @@ struct device {
 	bool wireless_ap;
 	bool wireless_proxyarp;
 	bool wireless_isolate;
+	/* bridge_isolate as last set by wireless, and not yet written to the port */
+	bool wireless_bridge_isolate;
+	bool wireless_bridge_isolate_changed;
 	bool bpdu_filter;
 
 	struct interface *config_iface;

@@ -50,6 +50,11 @@ int system_bridge_set_vlan_filtering(struct device *bridge, const struct bridge_
 	return 0;
 }
 
+void system_bridge_update_wireless(struct device *bridge, struct device *dev)
+{
+	D(SYSTEM, "brport %s: update wireless settings", dev->ifname);
+}
+
 int system_bridge_addif(struct device *bridge, struct device *dev)
 {
 	D(SYSTEM, "ip link set %s master %s", dev->ifname, bridge->ifname);
