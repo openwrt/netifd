@@ -422,6 +422,20 @@ device_set_extra_vlans(struct device *dev, struct blob_attr *data)
 }
 
 static void
+device_fill_default_eee(struct device *dev)
+{
+	struct device_settings *s = &dev->settings;
+	int ret;
+
+	ret = config_get_default_eee(dev->ifname);
+	if (ret < 0)
+		return;
+
+	s->eee = ret;
+	s->flags |= DEV_OPT_EEE;
+}
+
+static void
 device_fill_default_pse(struct device *dev)
 {
 	struct device_settings *s = &dev->settings;
@@ -709,6 +723,12 @@ device_init_settings(struct device *dev, struct blob_attr **tb)
 	if ((cur = tb[DEV_ATTR_EEE])) {
 		s->eee = blobmsg_get_bool(cur);
 		s->flags |= DEV_OPT_EEE;
+	} else {
+		/*
+		 * Kept like the settings from UCI, so that a restart of the
+		 * device applies it again
+		 */
+		device_fill_default_eee(dev);
 	}
 
 	if ((cur = tb[DEV_ATTR_PSE])) {
@@ -874,6 +894,9 @@ device_fill_default_settings(struct device *dev)
 	}
 
 	/* Devices without a section in UCI */
+	if (!(s->flags & DEV_OPT_EEE))
+		device_fill_default_eee(dev);
+
 	if (!(s->flags & DEV_OPT_PSE))
 		device_fill_default_pse(dev);
 }
