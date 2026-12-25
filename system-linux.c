@@ -1860,7 +1860,7 @@ static int system_bridge_link_set(struct device *bridge, struct bridge_config *c
 	nla_put_u32(msg, IFLA_BR_MCAST_HASH_MAX, cfg->hash_max);
 
 	if (bridge->settings.flags & DEV_OPT_MULTICAST_ROUTER)
-		nla_put_u8(msg, IFLA_BR_MCAST_ROUTER, !!bridge->settings.multicast_router);
+		nla_put_u8(msg, IFLA_BR_MCAST_ROUTER, bridge->settings.multicast_router);
 
 	system_bridge_mcast_put(msg, cfg, &bridge_mcast_link_attrs);
 
