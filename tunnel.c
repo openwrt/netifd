@@ -93,6 +93,7 @@ struct device_type tunnel_device_type = {
 	.reload = tunnel_reload,
 	.create = tunnel_create,
 	.free = tunnel_free,
+	.link_deleted = device_link_deleted_restart,
 };
 
 static void __init tunnel_device_type_init(void)

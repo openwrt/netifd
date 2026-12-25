@@ -752,6 +752,7 @@ static struct device_type bonding_device_type = {
 	.config_init = bonding_config_init,
 	.reload = bonding_reload,
 	.free = bonding_free,
+	.link_deleted = device_link_deleted_restart,
 };
 
 static void __init bonding_device_type_init(void)

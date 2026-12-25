@@ -202,6 +202,7 @@ static struct device *get_vlan_device(struct device *dev, char *id_str, bool cre
 		.config_params = &device_attr_list,
 		.config_init = vlan_config_init,
 		.free = free_vlan_if,
+		.link_deleted = device_link_deleted_restart,
 	};
 	struct vlan_device *vldev;
 	struct device_user *dep;

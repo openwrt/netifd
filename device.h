@@ -534,6 +534,7 @@ void device_release(struct device_user *dep);
 int device_check_state(struct device *dev);
 int device_restart(struct device *dev);
 void device_link_deleted(struct device *dev);
+void device_link_deleted_restart(struct device *dev);
 void device_dump_status(struct blob_buf *b, struct device *dev);
 
 void device_free_unused(void);
