@@ -1380,7 +1380,7 @@ static char *system_get_vrf(const char *name, char *buf, int buflen)
 	char *path;
 	ssize_t len = -1;
 
-	if (snprintf(master, sizeof(master), "%s/devices/virtual/net/%s/master", sysfs_path, name) <= 0)
+	if (snprintf(master, sizeof(master), "%s/class/net/%s/master", sysfs_path, name) <= 0)
 		return NULL;
 
 	len = readlink(master, buf, buflen);
