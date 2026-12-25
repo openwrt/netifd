@@ -1534,6 +1534,18 @@ int system_bonding_set_port(struct device *dev, struct device *port, bool add, b
 int system_if_resolve(struct device *dev)
 {
 	struct ifreq ifr;
+	struct stat st;
+
+	/*
+	 * For a device that does not exist, SIOCGIFINDEX makes the kernel try
+	 * to load the modules "netdev-<ifname>" and "<ifname>" (dev_load()),
+	 * which blocks netifd until modprobe has run twice. Skip the ioctl if
+	 * the device has no sysfs entry. The ioctl itself is still needed:
+	 * callers rely on it failing until the kernel has listed the name,
+	 * which happens only after the sysfs entry has been added.
+	 */
+	if (stat(dev_sysfs_path(dev->ifname, "ifindex"), &st) < 0)
+		return 0;
 
 	if (system_device_ifreq(&ifr, dev->ifname, SIOCGIFINDEX))
 		return 0;
