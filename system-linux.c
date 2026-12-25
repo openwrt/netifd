@@ -1359,10 +1359,19 @@ int system_vrf_addvrf(struct device *vrf, unsigned int table)
 	nla_nest_end(msg, linkinfo);
 
 	rv = system_rtnl_call(msg);
-	if (rv)
+	if (rv) {
 		D(SYSTEM, "Error adding vrf '%s': %d\n", vrf->ifname, rv);
+		return rv;
+	}
 
-	return rv;
+	rv = system_if_resolve(vrf);
+	if (!rv) {
+		D(SYSTEM, "Failed to resolve ifindex for vrf '%s'\n", vrf->ifname);
+		return -1;
+	}
+	device_set_ifindex(vrf, rv);
+
+	return 0;
 
 nla_put_failure:
 	nlmsg_free(msg);
