@@ -1047,12 +1047,15 @@ static char *system_get_bridge(const char *name, char *buf, int buflen)
 	ssize_t len = -1;
 	glob_t gl;
 
+	if (buflen <= 0)
+		return NULL;
+
 	snprintf(buf, buflen, "%s/devices/virtual/net/*/brif/%s/bridge", sysfs_path, name);
 	if (glob(buf, GLOB_NOSORT, NULL, &gl) < 0)
 		return NULL;
 
 	if (gl.gl_pathc > 0)
-		len = readlink(gl.gl_pathv[0], buf, buflen);
+		len = readlink(gl.gl_pathv[0], buf, buflen - 1);
 
 	globfree(&gl);
 
@@ -1380,10 +1383,13 @@ static char *system_get_vrf(const char *name, char *buf, int buflen)
 	char *path;
 	ssize_t len = -1;
 
+	if (buflen <= 0)
+		return NULL;
+
 	if (snprintf(master, sizeof(master), "%s/devices/virtual/net/%s/master", sysfs_path, name) <= 0)
 		return NULL;
 
-	len = readlink(master, buf, buflen);
+	len = readlink(master, buf, buflen - 1);
 	if (len < 0)
 		return NULL;
 
