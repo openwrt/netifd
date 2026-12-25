@@ -185,14 +185,17 @@ uc_netifd_add_proto_fn(uc_vm_t *vm, size_t nargs)
 				     (void **)&handler, 1,
 				     sizeof(*handler) + strlen(name) + 1 +
 				     strlen(script_path) + 1);
-	if (!res)
+	if (!res) {
+		free(script_path);
 		return NULL;
+	}
 
 	proto_name = (char *)(handler + 1);
 	script_name = proto_name + strlen(name) + 1;
 
 	handler->res = res;
 	handler->script_name = strcpy(script_name, script_path);
+	free(script_path);
 
 	proto = &handler->proto;
 	proto->name = strcpy(proto_name, name);
