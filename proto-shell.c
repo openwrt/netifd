@@ -17,6 +17,8 @@
 #include <stdlib.h>
 #include <stdio.h>
 
+#include <libubox/blobmsg_json.h>
+
 #include "netifd.h"
 #include "proto.h"
 #include "handler.h"
@@ -87,6 +89,24 @@ proto_shell_attach(const struct proto_handler *h, struct interface *iface,
 	return &state->proto;
 }
 
+static struct blob_attr *
+proto_shell_parse_unpriv_options(json_object *obj)
+{
+	static struct blob_buf b;
+	struct blob_attr *cur;
+	size_t rem;
+
+	blob_buf_init(&b, 0);
+	if (!blobmsg_add_json_element(&b, "unprivileged-options", obj))
+		return NULL;
+
+	blobmsg_for_each_attr(cur, blob_data(b.head), rem)
+		if (blobmsg_type(cur) != BLOBMSG_TYPE_STRING)
+			return NULL;
+
+	return blob_memdup(blob_data(b.head));
+}
+
 static void
 proto_shell_add_handler(const char *script, const char *name, json_object *obj)
 {
@@ -143,6 +163,10 @@ proto_shell_add_handler(const char *script, const char *name, json_object *obj)
 	config = json_get_field(obj, "config", json_type_array);
 	if (config)
 		handler->config_buf = netifd_handler_parse_config(&handler->config, config);
+
+	tmp = json_get_field(obj, "unprivileged-options", json_type_array);
+	if (tmp)
+		proto->unpriv_options = proto_shell_parse_unpriv_options(tmp);
 
 	D(INTERFACE, "Add handler for script %s: %s", script, proto->name);
 	add_proto_handler(proto);

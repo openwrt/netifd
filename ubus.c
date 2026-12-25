@@ -28,6 +28,63 @@ static struct blob_buf b;
 static const char *ubus_path;
 static struct udebug_ubus udebug;
 
+/*
+ * The ubus ACLs grant some methods to unprivileged, jailed daemons (pppd
+ * runs as user ppp). Anything beyond what they need is only for root.
+ */
+static bool
+netifd_caller_is_root(struct ubus_request_data *req)
+{
+	return req->acl.user && !strcmp(req->acl.user, "root");
+}
+
+/*
+ * blobmsg_parse() only checks the top-level attributes of a request. The
+ * handlers walk nested arrays and tables (addresses, routes, data, tunnel
+ * settings) element by element, so check every nested element before the
+ * request is used: an element whose header claims more than it holds
+ * would make netifd read past the received message.
+ */
+#define NETIFD_UBUS_MAX_DEPTH	16
+
+static bool
+netifd_ubus_nested_valid(struct blob_attr *attr, int depth)
+{
+	struct blob_attr *cur;
+	size_t rem;
+
+	if (blobmsg_type(attr) != BLOBMSG_TYPE_ARRAY &&
+	    blobmsg_type(attr) != BLOBMSG_TYPE_TABLE)
+		return true;
+
+	if (depth >= NETIFD_UBUS_MAX_DEPTH)
+		return false;
+
+	/* length, name and string termination of every element */
+	if (blobmsg_check_array(attr, BLOBMSG_TYPE_UNSPEC) < 0)
+		return false;
+
+	blobmsg_for_each_attr(cur, attr, rem)
+		if (!netifd_ubus_nested_valid(cur, depth + 1))
+			return false;
+
+	return true;
+}
+
+static bool
+netifd_ubus_msg_valid(struct blob_attr *msg)
+{
+	struct blob_attr *cur;
+	size_t rem;
+
+	blob_for_each_attr(cur, msg, rem)
+		if (!blobmsg_check_attr_len(cur, false, rem) ||
+		    !netifd_ubus_nested_valid(cur, 0))
+			return false;
+
+	return true;
+}
+
 /* global object */
 
 static int
@@ -126,6 +183,105 @@ static const struct blobmsg_policy dynamic_policy[__DI_MAX] = {
 	[DI_NAME] = { .name = "name", .type = BLOBMSG_TYPE_STRING },
 };
 
+static const struct blobmsg_policy dynamic_proto_policy = {
+	.name = "proto",
+	.type = BLOBMSG_TYPE_STRING,
+};
+
+static bool
+netifd_dynamic_unpriv_option(const struct proto_handler *h, const char *name)
+{
+	struct blob_attr *cur;
+	size_t rem;
+
+	if (!strcmp(name, "name") || !strcmp(name, "ifname") ||
+	    !strcmp(name, "proto"))
+		return true;
+
+	blobmsg_for_each_attr(cur, h->unpriv_options, rem)
+		if (!strcmp(name, blobmsg_get_string(cur)))
+			return true;
+
+	return false;
+}
+
+/*
+ * A caller other than root may only add an interface with a protocol
+ * whose handler declares which of its options such callers may set.
+ */
+static bool
+netifd_dynamic_unpriv_allowed(const char *name, struct blob_attr *msg)
+{
+	/* like the UCI section names of configured interfaces */
+	static const char name_chars[] =
+		"abcdefghijklmnopqrstuvwxyz"
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		"0123456789_";
+	/* the protocol handlers are shell scripts, keep values to plain words */
+	static const char word_chars[] =
+		"abcdefghijklmnopqrstuvwxyz"
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		"0123456789_.:/@-";
+	const struct proto_handler *h;
+	struct blob_attr *cur, *prev, *proto;
+	struct interface *iface;
+	const char *str;
+	size_t rem, prem;
+
+	if (!name[0] || name[strspn(name, name_chars)])
+		return false;
+
+	blobmsg_parse_attr(&dynamic_proto_policy, 1, &proto, msg);
+	if (!proto)
+		return false;
+
+	h = get_proto_handler(blobmsg_get_string(proto));
+	if (!h || !h->unpriv_options)
+		return false;
+
+	/*
+	 * Never replace a configured interface, or one added with another
+	 * protocol. ppp6-up adds the same dynamic interface on every connect.
+	 */
+	iface = vlist_find(&interfaces, name, iface, node);
+	if (iface && (!iface->dynamic || iface->proto_handler != h))
+		return false;
+
+	blobmsg_for_each_attr(cur, msg, rem) {
+		if (!blobmsg_check_attr(cur, true))
+			return false;
+
+		if (!netifd_dynamic_unpriv_option(h, blobmsg_name(cur)))
+			return false;
+
+		/* the parsers use the first of duplicate options, refuse them */
+		blobmsg_for_each_attr(prev, msg, prem) {
+			if (prev == cur)
+				break;
+			if (!strcmp(blobmsg_name(prev), blobmsg_name(cur)))
+				return false;
+		}
+
+		switch (blobmsg_type(cur)) {
+		case BLOBMSG_TYPE_INT8:
+		case BLOBMSG_TYPE_INT16:
+		case BLOBMSG_TYPE_INT32:
+		case BLOBMSG_TYPE_INT64:
+			break;
+		case BLOBMSG_TYPE_STRING:
+			/* no words which a command could take as an option */
+			str = blobmsg_get_string(cur);
+			if (str[0] == '-' || str[strspn(str, word_chars)])
+				return false;
+			break;
+		default:
+			return false;
+		}
+	}
+
+	return true;
+}
+
 static int
 netifd_add_dynamic(struct ubus_context *ctx, struct ubus_object *obj,
 		      struct ubus_request_data *req, const char *method,
@@ -135,12 +291,19 @@ netifd_add_dynamic(struct ubus_context *ctx, struct ubus_object *obj,
 	struct interface *iface;
 	struct blob_attr *config;
 
+	if (!netifd_ubus_msg_valid(msg))
+		return UBUS_STATUS_INVALID_ARGUMENT;
+
 	blobmsg_parse_attr(dynamic_policy, __DI_MAX, tb, msg);
 
 	if (!tb[DI_NAME])
 		return UBUS_STATUS_INVALID_ARGUMENT;
 
 	const char *name = blobmsg_get_string(tb[DI_NAME]);
+
+	if (!netifd_caller_is_root(req) &&
+	    !netifd_dynamic_unpriv_allowed(name, msg))
+		return UBUS_STATUS_PERMISSION_DENIED;
 
 	iface = interface_alloc(name, msg, true);
 	if (!iface)
@@ -1033,6 +1196,59 @@ netifd_iface_handle_device(struct ubus_context *ctx, struct ubus_object *obj,
 }
 
 
+static const struct blobmsg_policy notify_action_policy = {
+	.name = "action",
+	.type = BLOBMSG_TYPE_INT32,
+};
+
+/* notify_proto actions which callers other than root may send */
+static bool
+notify_action_unprivileged(uint32_t action)
+{
+	switch (action) {
+	case 0:	/* link update */
+	case 3:	/* error */
+	case 4:	/* block restart */
+	case 5:	/* set available */
+	case 6:	/* host dependency */
+	case 7:	/* setup failed */
+		return true;
+	default:	/* 1: run command, 2: kill command */
+		return false;
+	}
+}
+
+static const struct blobmsg_policy notify_data_policy = {
+	.name = "data",
+	.type = BLOBMSG_TYPE_UNSPEC,
+};
+
+static bool
+netifd_notify_proto_unpriv_allowed(struct blob_attr *msg)
+{
+	struct blob_attr *action, *data;
+
+	/*
+	 * Running and killing commands is only for the protocol handlers,
+	 * which netifd runs as root. A message without an action is
+	 * rejected by the handler.
+	 */
+	blobmsg_parse_attr(&notify_action_policy, 1, &action, msg);
+	if (action && !notify_action_unprivileged(blobmsg_get_u32(action)))
+		return false;
+
+	/*
+	 * netifd publishes the data of an interface in the interface dump,
+	 * and root services take it as their configuration: odhcpd applies
+	 * it to any of its interfaces (named by an "interface" key), e.g. the
+	 * DNS servers it announces on the LAN and the directory it writes its
+	 * hosts file to; firewall4 takes the zone and rules from it.
+	 */
+	blobmsg_parse_attr(&notify_data_policy, 1, &data, msg);
+
+	return !data;
+}
+
 static int
 netifd_iface_notify_proto(struct ubus_context *ctx, struct ubus_object *obj,
 			  struct ubus_request_data *req, const char *method,
@@ -1044,6 +1260,13 @@ netifd_iface_notify_proto(struct ubus_context *ctx, struct ubus_object *obj,
 
 	if (!iface->proto || !iface->proto->notify)
 		return UBUS_STATUS_NOT_SUPPORTED;
+
+	if (!netifd_ubus_msg_valid(msg))
+		return UBUS_STATUS_INVALID_ARGUMENT;
+
+	if (!netifd_caller_is_root(req) &&
+	    !netifd_notify_proto_unpriv_allowed(msg))
+		return UBUS_STATUS_PERMISSION_DENIED;
 
 	return iface->proto->notify(iface->proto, msg);
 }

@@ -475,6 +475,9 @@ init_proto() {
 				restart_handler=0
 				type "proto_$1_restart" >/dev/null 2>&1 && restart_handler=1
 				teardown_on_l3_link_down=0
+				# options a caller other than root may set when it
+				# adds a dynamic interface with this protocol
+				unprivileged_options=
 
 				add_default_handler "proto_$1_init_config"
 
@@ -491,6 +494,15 @@ init_proto() {
 				json_add_boolean restart-handler "$restart_handler"
 				json_add_boolean lasterror "$lasterror"
 				json_add_boolean teardown-on-l3-link-down "$teardown_on_l3_link_down"
+				[ -n "$unprivileged_options" ] && {
+					local opt
+
+					json_add_array unprivileged-options
+					for opt in $unprivileged_options; do
+						json_add_string "" "$opt"
+					done
+					json_close_array
+				}
 				json_dump
 			}
 		;;
