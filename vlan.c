@@ -256,6 +256,7 @@ static struct device *get_vlan_device(struct device *dev, char *id_str, bool cre
 	vldev->dev.set_state = vlan_set_device_state;
 
 	vldev->dep.cb = vlan_dev_cb;
+	vldev->dep.owner = &vldev->dev;
 	vlan_hotplug_check(vldev, vldev->dep.dev);
 	device_add_user(&vldev->dep, dev);
 

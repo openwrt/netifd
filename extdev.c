@@ -620,6 +620,7 @@ extdev_bridge_create_member(struct extdev_bridge *ebr, struct device *dev)
 	strcpy(name, dev->ifname);
 	ubm->dev_usr.dev = dev;
 	ubm->dev_usr.cb = extdev_bridge_member_cb;
+	ubm->dev_usr.owner = &ebr->edev.dev;
 	vlist_add(&ebr->members, &ubm->node, ubm->name);
 	/* Need to look up the bridge member again as the above
 	 * created pointer will be freed in case the bridge member

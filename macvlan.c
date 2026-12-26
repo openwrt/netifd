@@ -239,6 +239,7 @@ macvlan_create(const char *name, struct device_type *devtype,
 
 	dev->hotplug_ops = NULL;
 	mvdev->parent.cb = macvlan_base_cb;
+	mvdev->parent.owner = &mvdev->dev;
 
 	device_init_config(dev, attr);
 

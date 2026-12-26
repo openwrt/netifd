@@ -340,6 +340,7 @@ bonding_create_port(struct bonding_device *bdev, const char *name,
 
 	bp->bdev = bdev;
 	bp->dev.cb = bonding_port_cb;
+	bp->dev.owner = &bdev->dev;
 	bp->dev.hotplug = hotplug;
 	strcpy(bp->name, name);
 	bp->dev.dev = dev;

@@ -1609,6 +1609,7 @@ bridge_alloc_member(struct bridge_state *bst, const char *name,
 
 	bm->bst = bst;
 	bm->dev.cb = bridge_member_cb;
+	bm->dev.owner = &bst->dev;
 	bm->check_timer.cb = bridge_member_check_cb;
 	for (i = 0; i < __BRIDGE_VLAN_SRC_MAX; i++)
 		avl_init(&bm->vlans[i].vlans, bridge_avl_cmp_u16, false, NULL);

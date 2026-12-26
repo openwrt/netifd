@@ -241,6 +241,7 @@ struct device_user {
 	uint8_t ev_idx[__DEV_EVENT_MAX];
 
 	struct device *dev;
+	struct device *owner;
 	void (*cb)(struct device_user *, enum device_event);
 };
 
@@ -449,6 +450,7 @@ extern const struct uci_blob_param_list device_bridge_attr_list;
 extern const struct uci_blob_param_list bridge_vlan_attr_list;
 extern struct device_type simple_device_type;
 extern struct device_type tunnel_device_type;
+extern struct device_type vrf_device_type;
 
 void device_stp_init(void);
 /* with type NULL, cb is called for all devices */
@@ -505,6 +507,8 @@ static inline struct device *device_get(const char *name, int create)
 
 void device_add_user(struct device_user *dep, struct device *dev);
 void device_remove_user(struct device_user *dep);
+bool device_has_lower(struct device *dev, struct device *lower, bool include_bridge);
+bool device_in_vrf(struct device *dev);
 const char *device_event_name(enum device_event ev);
 void __device_broadcast_event(struct device *dev, enum device_event ev);
 #define device_broadcast_event(dev, ev) do {					\

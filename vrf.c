@@ -55,7 +55,7 @@ static enum dev_change_type
 vrf_reload(struct device *dev, struct blob_attr *attr,
 	   struct blob_attr **tb_dev);
 
-static struct device_type vrf_device_type = {
+struct device_type vrf_device_type = {
 	.name = "vrf",
 	.config_params = &vrf_attr_list,
 
@@ -394,6 +394,7 @@ vrf_create_member(struct vrf_state *vst, const char *name,
 
 	vm->vst = vst;
 	vm->dev.cb = vrf_member_cb;
+	vm->dev.owner = &vst->dev;
 	vm->dev.hotplug = hotplug;
 	strcpy(vm->name, name);
 	vm->dev.dev = dev;

@@ -432,6 +432,7 @@ vlandev_create(const char *name, struct device_type *devtype,
 
 	dev->hotplug_ops = NULL;
 	mvdev->parent.cb = vlandev_base_cb;
+	mvdev->parent.owner = &mvdev->dev;
 
 	device_init_config(dev, attr);
 

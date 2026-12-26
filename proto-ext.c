@@ -264,6 +264,91 @@ proto_ext_if_down_cb(struct interface_user *dep, struct interface *iface,
 	}
 }
 
+static bool
+proto_ext_is_tunnel(struct interface *iface)
+{
+	struct interface_user *user;
+	struct interface *cur, *owner;
+
+	if (iface->l3_dev.dev && iface->l3_dev.dev != iface->main_dev.dev)
+		return true;
+
+	vlist_for_each_element(&interfaces, cur, node) {
+		if (cur != iface && cur->l3_dev.dev &&
+		    cur->l3_dev.dev != cur->main_dev.dev &&
+		    device_has_lower(iface->l3_dev.dev, cur->l3_dev.dev, false))
+			return true;
+
+		list_for_each_entry(user, &cur->users, list) {
+			if (user->cb != proto_ext_if_down_cb)
+				continue;
+
+			owner = container_of(user, struct proto_ext_dep, dep)->proto->proto.iface;
+			if (owner == iface ||
+			    device_has_lower(iface->l3_dev.dev, owner->l3_dev.dev, false))
+				return true;
+		}
+	}
+
+	return false;
+}
+
+/*
+ * A dependency that was resolved while the interface with the host in its own
+ * subnet was down holds a host route through a gateway, which would shadow that
+ * subnet. Move it when the interface comes up.
+ */
+static void
+proto_ext_host_onlink_cb(struct interface_user *dep, struct interface *iface,
+			 enum interface_event ev)
+{
+	struct interface_user *user, *tmp;
+	struct interface *cur;
+	struct proto_ext_dep *pdep;
+
+	if (ev != IFEV_UP && ev != IFEV_UPDATE)
+		return;
+
+	/* The peer address of a tunnel can be the address of its server;
+	 * a VRF port's connected route lives in the VRF table, not main.
+	 */
+	if (proto_ext_is_tunnel(iface) || device_in_vrf(iface->l3_dev.dev))
+		return;
+
+	vlist_for_each_element(&interfaces, cur, node) {
+		if (cur == iface)
+			continue;
+
+		list_for_each_entry_safe(user, tmp, &cur->users, list) {
+			if (user->cb != proto_ext_if_down_cb)
+				continue;
+
+			pdep = container_of(user, struct proto_ext_dep, dep);
+			if (pdep->any || pdep->interface[0] ||
+			    (pdep->v6 ? iface->ip6table : iface->ip4table) ||
+			    !interface_ip_find_addr_target(iface, &pdep->host, pdep->v6) ||
+			    interface_ip_find_addr_target(cur, &pdep->host, pdep->v6) ||
+			    device_has_lower(iface->l3_dev.dev,
+					     pdep->proto->proto.iface->l3_dev.dev, true))
+				continue;
+
+			proto_ext_del_host_route(pdep);
+			interface_remove_user(user);
+			interface_add_user(user, iface);
+		}
+	}
+}
+
+static struct interface_user host_onlink_user = {
+	.cb = proto_ext_host_onlink_cb,
+};
+
+static void __init
+proto_ext_host_dep_init(void)
+{
+	interface_add_user(&host_onlink_user, NULL);
+}
+
 static void
 proto_ext_task_finish(struct proto_ext_state *state,
 		      struct netifd_process *task)
