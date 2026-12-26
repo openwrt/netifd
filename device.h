@@ -25,6 +25,7 @@ struct device_user;
 struct device_hotplug_ops;
 struct bridge_vlan;
 struct interface;
+struct ethtool_saved_state;
 
 typedef int (*device_state_cb)(struct device *, bool up);
 
@@ -91,6 +92,11 @@ enum {
 	DEV_ATTR_PSE_PODL,
 	DEV_ATTR_PSE_POWER_LIMIT,
 	DEV_ATTR_PSE_PRIORITY,
+	DEV_ATTR_OFFLOAD,
+	DEV_ATTR_RING,
+	DEV_ATTR_COALESCE,
+	DEV_ATTR_CHANNELS,
+	DEV_ATTR_PRIV,
 
 	/* No DEV_OPT_* counterpart; carry data consumed outside flags. */
 	DEV_ATTR_TYPE,
@@ -195,6 +201,11 @@ enum {
 	DEV_OPT_PSE_PODL			= 1ULL << DEV_ATTR_PSE_PODL,
 	DEV_OPT_PSE_POWER_LIMIT			= 1ULL << DEV_ATTR_PSE_POWER_LIMIT,
 	DEV_OPT_PSE_PRIORITY			= 1ULL << DEV_ATTR_PSE_PRIORITY,
+	DEV_OPT_OFFLOAD				= 1ULL << DEV_ATTR_OFFLOAD,
+	DEV_OPT_RING				= 1ULL << DEV_ATTR_RING,
+	DEV_OPT_COALESCE			= 1ULL << DEV_ATTR_COALESCE,
+	DEV_OPT_CHANNELS			= 1ULL << DEV_ATTR_CHANNELS,
+	DEV_OPT_PRIV				= 1ULL << DEV_ATTR_PRIV,
 
 	DEV_OPT_DEFAULT_MACADDR			= 1ULL << 63,
 };
@@ -323,6 +334,12 @@ struct device {
 	struct blob_attr *config_auth_vlans;
 	struct blob_attr *auth_vlans;
 	struct blob_attr *tags;
+	struct blob_attr *ethtool_offload;
+	struct blob_attr *ethtool_ring;
+	struct blob_attr *ethtool_coalesce;
+	struct blob_attr *ethtool_channels;
+	struct blob_attr *ethtool_priv;
+	struct ethtool_saved_state *ethtool_saved;
 
 	char ifname[IFNAMSIZ];
 	int ifindex;

@@ -91,6 +91,11 @@ static const struct blobmsg_policy dev_attrs[__DEV_ATTR_MAX] = {
 	[DEV_ATTR_PSE_PODL] = { .name = "pse_podl", .type = BLOBMSG_TYPE_BOOL },
 	[DEV_ATTR_PSE_POWER_LIMIT] = { .name = "pse_power_limit", .type = BLOBMSG_TYPE_INT32 },
 	[DEV_ATTR_PSE_PRIORITY] = { .name = "pse_priority", .type = BLOBMSG_TYPE_INT32 },
+	[DEV_ATTR_OFFLOAD] = { .name = "offload", .type = BLOBMSG_TYPE_ARRAY },
+	[DEV_ATTR_RING] = { .name = "ring", .type = BLOBMSG_TYPE_ARRAY },
+	[DEV_ATTR_COALESCE] = { .name = "coalesce", .type = BLOBMSG_TYPE_ARRAY },
+	[DEV_ATTR_CHANNELS] = { .name = "channels", .type = BLOBMSG_TYPE_ARRAY },
+	[DEV_ATTR_PRIV] = { .name = "priv", .type = BLOBMSG_TYPE_ARRAY },
 };
 
 const struct uci_blob_param_list device_attr_list = {
@@ -737,6 +742,17 @@ device_init_settings(struct device *dev, struct blob_attr **tb)
 		s->flags |= DEV_OPT_PSE_PRIORITY;
 	}
 
+	if (tb[DEV_ATTR_OFFLOAD])
+		s->flags |= DEV_OPT_OFFLOAD;
+	if (tb[DEV_ATTR_RING])
+		s->flags |= DEV_OPT_RING;
+	if (tb[DEV_ATTR_COALESCE])
+		s->flags |= DEV_OPT_COALESCE;
+	if (tb[DEV_ATTR_CHANNELS])
+		s->flags |= DEV_OPT_CHANNELS;
+	if (tb[DEV_ATTR_PRIV])
+		s->flags |= DEV_OPT_PRIV;
+
 	/* Remember the settings present in UCI */
 	s->valid_flags = s->flags;
 
@@ -747,6 +763,26 @@ device_init_settings(struct device *dev, struct blob_attr **tb)
 	cur = tb[DEV_ATTR_TAGS];
 	free(dev->tags);
 	dev->tags = cur ? blob_memdup(cur) : NULL;
+
+	cur = tb[DEV_ATTR_OFFLOAD];
+	free(dev->ethtool_offload);
+	dev->ethtool_offload = cur ? blob_memdup(cur) : NULL;
+
+	cur = tb[DEV_ATTR_RING];
+	free(dev->ethtool_ring);
+	dev->ethtool_ring = cur ? blob_memdup(cur) : NULL;
+
+	cur = tb[DEV_ATTR_COALESCE];
+	free(dev->ethtool_coalesce);
+	dev->ethtool_coalesce = cur ? blob_memdup(cur) : NULL;
+
+	cur = tb[DEV_ATTR_CHANNELS];
+	free(dev->ethtool_channels);
+	dev->ethtool_channels = cur ? blob_memdup(cur) : NULL;
+
+	cur = tb[DEV_ATTR_PRIV];
+	free(dev->ethtool_priv);
+	dev->ethtool_priv = cur ? blob_memdup(cur) : NULL;
 
 	device_set_extra_vlans(dev, tb[DEV_ATTR_VLAN]);
 	device_set_disabled(dev, disabled);
@@ -1281,6 +1317,11 @@ device_free(struct device *dev)
 	free(dev->extra_vlan);
 	free(dev->bridge);
 	free(dev->bridge_vlan);
+	free(dev->ethtool_offload);
+	free(dev->ethtool_ring);
+	free(dev->ethtool_coalesce);
+	free(dev->ethtool_channels);
+	free(dev->ethtool_priv);
 	dev->type->free(dev);
 }
 
