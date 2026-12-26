@@ -68,6 +68,7 @@ static const struct blobmsg_policy dev_attrs[__DEV_ATTR_MAX] = {
 	[DEV_ATTR_SENDREDIRECTS] = { .name = "sendredirects", .type = BLOBMSG_TYPE_BOOL },
 	[DEV_ATTR_NEIGHLOCKTIME] = { .name = "neighlocktime", .type = BLOBMSG_TYPE_INT32 },
 	[DEV_ATTR_ISOLATE] = { .name = "isolate", .type = BLOBMSG_TYPE_BOOL },
+	[DEV_ATTR_ROOT_BLOCK] = { .name = "root_block", .type = BLOBMSG_TYPE_BOOL },
 	[DEV_ATTR_DROP_V4_UNICAST_IN_L2_MULTICAST] = { .name = "drop_v4_unicast_in_l2_multicast", .type = BLOBMSG_TYPE_BOOL },
 	[DEV_ATTR_DROP_V6_UNICAST_IN_L2_MULTICAST] = { .name = "drop_v6_unicast_in_l2_multicast", .type = BLOBMSG_TYPE_BOOL },
 	[DEV_ATTR_DROP_GRATUITOUS_ARP] = { .name = "drop_gratuitous_arp", .type = BLOBMSG_TYPE_BOOL },
@@ -349,6 +350,7 @@ device_merge_settings(struct device *dev, struct device_settings *n)
 	n->learning = s->learning;
 	n->unicast_flood = s->unicast_flood;
 	n->broadcast_flood = s->broadcast_flood;
+	n->root_block = s->root_block;
 	n->sendredirects = s->flags & DEV_OPT_SENDREDIRECTS ?
 		s->sendredirects : os->sendredirects;
 	n->drop_v4_unicast_in_l2_multicast = s->flags & DEV_OPT_DROP_V4_UNICAST_IN_L2_MULTICAST ?
@@ -628,6 +630,11 @@ device_init_settings(struct device *dev, struct blob_attr **tb)
 	if ((cur = tb[DEV_ATTR_ISOLATE])) {
 		s->isolate = blobmsg_get_bool(cur);
 		s->flags |= DEV_OPT_ISOLATE;
+	}
+
+	if ((cur = tb[DEV_ATTR_ROOT_BLOCK])) {
+		s->root_block = blobmsg_get_bool(cur);
+		s->flags |= DEV_OPT_ROOT_BLOCK;
 	}
 
 	if ((cur = tb[DEV_ATTR_DROP_V4_UNICAST_IN_L2_MULTICAST])) {
@@ -1793,6 +1800,8 @@ device_dump_status(struct blob_buf *b, struct device *dev)
 			blobmsg_add_u8(b, "unicast_flood", st.unicast_flood);
 		if (st.flags & DEV_OPT_BROADCAST_FLOOD)
 			blobmsg_add_u8(b, "broadcast_flood", st.broadcast_flood);
+		if (st.flags & DEV_OPT_ROOT_BLOCK)
+			blobmsg_add_u8(b, "root_block", st.root_block);
 		if (st.flags & DEV_OPT_SENDREDIRECTS)
 			blobmsg_add_u8(b, "sendredirects", st.sendredirects);
 		if (st.flags & DEV_OPT_DROP_V4_UNICAST_IN_L2_MULTICAST)
