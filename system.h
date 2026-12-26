@@ -251,6 +251,7 @@ int system_bridge_addbr(struct device *bridge, struct bridge_config *cfg);
 int system_bridge_delbr(struct device *bridge);
 int system_bridge_set_vlan_filtering(struct device *bridge, const struct bridge_config *cfg);
 int system_bridge_addif(struct device *bridge, struct device *dev);
+void system_bridge_update_wireless(struct device *bridge, struct device *dev);
 int system_bridge_delif(struct device *bridge, struct device *dev);
 int system_bridge_vlan(const char *iface, uint16_t vid, int16_t vid_end, bool add, unsigned int vflags);
 int system_bridge_vlan_check(struct device *dev, const char *ifname,

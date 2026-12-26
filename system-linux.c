@@ -1068,10 +1068,21 @@ static char *system_get_bridge(const char *name, char *buf, int buflen)
 }
 
 static void
+system_bridge_set_hairpin_proxyarp(struct device *dev, bool mcast_to_ucast)
+{
+	bool hairpin = mcast_to_ucast || dev->wireless_proxyarp;
+
+	if (dev->wireless_isolate)
+		hairpin = false;
+
+	system_bridge_set_hairpin_mode(dev, hairpin ? "1" : "0");
+	system_bridge_set_proxyarp_wifi(dev, dev->wireless_proxyarp ? "1" : "0");
+}
+
+static void
 system_bridge_set_wireless(struct device *bridge, struct device *dev)
 {
 	bool mcast_to_ucast = dev->wireless_ap;
-	bool hairpin;
 
 	if (dev->settings.flags & DEV_OPT_MULTICAST_TO_UNICAST)
 		mcast_to_ucast = dev->settings.multicast_to_unicast;
@@ -1079,13 +1090,29 @@ system_bridge_set_wireless(struct device *bridge, struct device *dev)
 	         !bridge->settings.multicast_to_unicast)
 		mcast_to_ucast = false;
 
-	hairpin = mcast_to_ucast || dev->wireless_proxyarp;
-	if (dev->wireless_isolate)
-		hairpin = false;
-
 	system_bridge_set_multicast_to_unicast(dev, mcast_to_ucast ? "1" : "0");
-	system_bridge_set_hairpin_mode(dev, hairpin ? "1" : "0");
-	system_bridge_set_proxyarp_wifi(dev, dev->wireless_proxyarp ? "1" : "0");
+	system_bridge_set_hairpin_proxyarp(dev, mcast_to_ucast);
+}
+
+void system_bridge_update_wireless(struct device *bridge, struct device *dev)
+{
+	char buf[8];
+
+	/*
+	 * multicast_to_unicast is left as it is, hairpin mode follows the value
+	 * of the port. A client bridge port is not a wireless device, but has
+	 * the isolation. Write it only when wireless changed it, the port can
+	 * have the value of a device section.
+	 */
+	if (dev->wireless)
+		system_bridge_set_hairpin_proxyarp(dev,
+			!system_get_dev_sysfs("brport/multicast_to_unicast",
+					      dev->ifname, buf, sizeof(buf)) &&
+			buf[0] == '1');
+
+	if (dev->wireless_bridge_isolate_changed)
+		system_bridge_set_isolated(dev, dev->settings.isolate ? "1" : "0");
+	dev->wireless_bridge_isolate_changed = false;
 }
 
 int system_bridge_addif(struct device *bridge, struct device *dev)
@@ -1142,6 +1169,7 @@ int system_bridge_addif(struct device *bridge, struct device *dev)
 	if (dev->settings.flags & DEV_OPT_ISOLATE &&
 	    dev->settings.isolate)
 		system_bridge_set_isolated(dev, "1");
+	dev->wireless_bridge_isolate_changed = false;
 
 	if (dev->bpdu_filter)
 		system_bridge_set_bpdu_filter(dev, dev->bpdu_filter ? "1" : "0");

@@ -1719,6 +1719,10 @@ __bridge_hotplug_add(struct device *dev, struct device *member,
 	else if (!was_owned)
 		bridge_member_vlan_sync(bm);
 
+	/* a wireless reload keeps the member, but can change its port settings */
+	if (!new_entry && bm->active)
+		system_bridge_update_wireless(dev, member);
+
 	return 0;
 }
 
