@@ -65,6 +65,7 @@
 #endif
 
 #include <string.h>
+#include <strings.h>
 #include <fcntl.h>
 #include <glob.h>
 #include <time.h>
@@ -99,6 +100,7 @@ static int cb_rtnl_event(struct nl_msg *msg, void *arg);
 static void handle_hotplug_event(struct uloop_fd *u, unsigned int events);
 static int system_add_proto_tunnel(const char *name, const uint8_t proto,
 					const unsigned int link, struct blob_attr **tb);
+static int32_t ethtool_feature_count(const char *ifname);
 
 static char dev_buf[256];
 static const char *proc_path = "/proc";
@@ -2805,6 +2807,1722 @@ static int system_pse_set(struct device *dev, struct device_settings *s)
 	return 0;
 }
 
+#define ETHTOOL_PARAM_NO_MAX	((size_t)-1)
+
+struct ethtool_param_map {
+	const char *name;
+	size_t offset;
+	size_t max_offset;
+	bool is_bool;
+};
+
+static const struct ethtool_param_map ring_params[] = {
+	{
+		.name = "rx",
+		.offset = offsetof(struct ethtool_ringparam, rx_pending),
+		.max_offset = offsetof(struct ethtool_ringparam, rx_max_pending),
+	},
+	{
+		.name = "rx-mini",
+		.offset = offsetof(struct ethtool_ringparam, rx_mini_pending),
+		.max_offset = offsetof(struct ethtool_ringparam, rx_mini_max_pending),
+	},
+	{
+		.name = "rx-jumbo",
+		.offset = offsetof(struct ethtool_ringparam, rx_jumbo_pending),
+		.max_offset = offsetof(struct ethtool_ringparam, rx_jumbo_max_pending),
+	},
+	{
+		.name = "tx",
+		.offset = offsetof(struct ethtool_ringparam, tx_pending),
+		.max_offset = offsetof(struct ethtool_ringparam, tx_max_pending),
+	},
+};
+
+static const struct ethtool_param_map coalesce_params[] = {
+	{
+		.name = "adaptive-rx",
+		.offset = offsetof(struct ethtool_coalesce, use_adaptive_rx_coalesce),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+		.is_bool = true,
+	},
+	{
+		.name = "adaptive-tx",
+		.offset = offsetof(struct ethtool_coalesce, use_adaptive_tx_coalesce),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+		.is_bool = true,
+	},
+	{
+		.name = "sample-interval",
+		.offset = offsetof(struct ethtool_coalesce, rate_sample_interval),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+	},
+	{
+		.name = "stats-block-usecs",
+		.offset = offsetof(struct ethtool_coalesce,
+				   stats_block_coalesce_usecs),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+	},
+	{
+		.name = "pkt-rate-low",
+		.offset = offsetof(struct ethtool_coalesce, pkt_rate_low),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+	},
+	{
+		.name = "pkt-rate-high",
+		.offset = offsetof(struct ethtool_coalesce, pkt_rate_high),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+	},
+	{
+		.name = "rx-usecs",
+		.offset = offsetof(struct ethtool_coalesce, rx_coalesce_usecs),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+	},
+	{
+		.name = "rx-frames",
+		.offset = offsetof(struct ethtool_coalesce,
+				   rx_max_coalesced_frames),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+	},
+	{
+		.name = "rx-usecs-irq",
+		.offset = offsetof(struct ethtool_coalesce, rx_coalesce_usecs_irq),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+	},
+	{
+		.name = "rx-frames-irq",
+		.offset = offsetof(struct ethtool_coalesce,
+				   rx_max_coalesced_frames_irq),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+	},
+	{
+		.name = "tx-usecs",
+		.offset = offsetof(struct ethtool_coalesce, tx_coalesce_usecs),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+	},
+	{
+		.name = "tx-frames",
+		.offset = offsetof(struct ethtool_coalesce,
+				   tx_max_coalesced_frames),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+	},
+	{
+		.name = "tx-usecs-irq",
+		.offset = offsetof(struct ethtool_coalesce, tx_coalesce_usecs_irq),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+	},
+	{
+		.name = "tx-frames-irq",
+		.offset = offsetof(struct ethtool_coalesce,
+				   tx_max_coalesced_frames_irq),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+	},
+	{
+		.name = "rx-usecs-low",
+		.offset = offsetof(struct ethtool_coalesce, rx_coalesce_usecs_low),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+	},
+	{
+		.name = "rx-frames-low",
+		.offset = offsetof(struct ethtool_coalesce,
+				   rx_max_coalesced_frames_low),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+	},
+	{
+		.name = "tx-usecs-low",
+		.offset = offsetof(struct ethtool_coalesce, tx_coalesce_usecs_low),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+	},
+	{
+		.name = "tx-frames-low",
+		.offset = offsetof(struct ethtool_coalesce,
+				   tx_max_coalesced_frames_low),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+	},
+	{
+		.name = "rx-usecs-high",
+		.offset = offsetof(struct ethtool_coalesce,
+				   rx_coalesce_usecs_high),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+	},
+	{
+		.name = "rx-frames-high",
+		.offset = offsetof(struct ethtool_coalesce,
+				   rx_max_coalesced_frames_high),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+	},
+	{
+		.name = "tx-usecs-high",
+		.offset = offsetof(struct ethtool_coalesce,
+				   tx_coalesce_usecs_high),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+	},
+	{
+		.name = "tx-frames-high",
+		.offset = offsetof(struct ethtool_coalesce,
+				   tx_max_coalesced_frames_high),
+		.max_offset = ETHTOOL_PARAM_NO_MAX,
+	},
+};
+
+static const struct ethtool_param_map channel_params[] = {
+	{
+		.name = "rx",
+		.offset = offsetof(struct ethtool_channels, rx_count),
+		.max_offset = offsetof(struct ethtool_channels, max_rx),
+	},
+	{
+		.name = "tx",
+		.offset = offsetof(struct ethtool_channels, tx_count),
+		.max_offset = offsetof(struct ethtool_channels, max_tx),
+	},
+	{
+		.name = "combined",
+		.offset = offsetof(struct ethtool_channels, combined_count),
+		.max_offset = offsetof(struct ethtool_channels, max_combined),
+	},
+	{
+		.name = "other",
+		.offset = offsetof(struct ethtool_channels, other_count),
+		.max_offset = offsetof(struct ethtool_channels, max_other),
+	},
+};
+
+struct ethtool_family {
+	const char *name;
+	uint32_t get_cmd;
+	uint32_t set_cmd;
+	size_t size;
+	const struct ethtool_param_map *params;
+	size_t n_params;
+};
+
+enum ethtool_family_id {
+	ETHTOOL_FAMILY_RING,
+	ETHTOOL_FAMILY_COALESCE,
+	ETHTOOL_FAMILY_CHANNELS,
+	ETHTOOL_FAMILY_COUNT,
+};
+
+static const struct ethtool_family ethtool_families[ETHTOOL_FAMILY_COUNT] = {
+	[ETHTOOL_FAMILY_RING] = {
+		.name = "ring",
+		.get_cmd = ETHTOOL_GRINGPARAM,
+		.set_cmd = ETHTOOL_SRINGPARAM,
+		.size = sizeof(struct ethtool_ringparam),
+		.params = ring_params,
+		.n_params = ARRAY_SIZE(ring_params),
+	},
+	[ETHTOOL_FAMILY_COALESCE] = {
+		.name = "coalesce",
+		.get_cmd = ETHTOOL_GCOALESCE,
+		.set_cmd = ETHTOOL_SCOALESCE,
+		.size = sizeof(struct ethtool_coalesce),
+		.params = coalesce_params,
+		.n_params = ARRAY_SIZE(coalesce_params),
+	},
+	[ETHTOOL_FAMILY_CHANNELS] = {
+		.name = "channels",
+		.get_cmd = ETHTOOL_GCHANNELS,
+		.set_cmd = ETHTOOL_SCHANNELS,
+		.size = sizeof(struct ethtool_channels),
+		.params = channel_params,
+		.n_params = ARRAY_SIZE(channel_params),
+	},
+};
+
+union ethtool_family_data {
+	struct ethtool_ringparam ring;
+	struct ethtool_coalesce coalesce;
+	struct ethtool_channels channels;
+};
+
+struct ethtool_kv {
+	char *buf;
+	char *key;
+	char *value;
+};
+
+static bool parse_blobmsg_kv(struct device *dev, const char *family,
+			     struct blob_attr *attr, struct ethtool_kv *kv,
+			     bool warn)
+{
+	const char *str;
+	size_t attr_len, len;
+	char *copy, *key, *value, *saveptr;
+
+	memset(kv, 0, sizeof(*kv));
+	if (blobmsg_type(attr) != BLOBMSG_TYPE_STRING)
+		goto malformed;
+
+	str = blobmsg_get_string(attr);
+	attr_len = blobmsg_len(attr);
+	len = strnlen(str, attr_len);
+	if (len >= attr_len)
+		goto malformed;
+
+	copy = calloc(len + 1, 1);
+	if (!copy) {
+		if (warn)
+			netifd_log_message(
+				L_WARNING,
+				"%s: failed to allocate memory for %s entry",
+				dev->ifname, family);
+		return false;
+	}
+	memcpy(copy, str, len);
+	copy[len] = '\0';
+
+	key = strtok_r(copy, " \t\r\n\v\f", &saveptr);
+	if (!key)
+		goto fail;
+
+	value = strtok_r(NULL, " \t\r\n\v\f", &saveptr);
+	if (!value || strtok_r(NULL, " \t\r\n\v\f", &saveptr))
+		goto fail;
+
+	kv->buf = copy;
+	kv->key = key;
+	kv->value = value;
+	return true;
+
+fail:
+	free(copy);
+malformed:
+	if (warn)
+		netifd_log_message(L_WARNING, "%s: malformed %s entry", dev->ifname, family);
+	return false;
+}
+
+static bool parse_bool_value(const char *value, bool *out)
+{
+	if (!strcasecmp(value, "on") || !strcmp(value, "1") ||
+	    !strcasecmp(value, "true")) {
+		*out = true;
+		return true;
+	}
+	if (!strcasecmp(value, "off") || !strcmp(value, "0") ||
+	    !strcasecmp(value, "false")) {
+		*out = false;
+		return true;
+	}
+	return false;
+}
+
+static bool parse_u32_value(const char *value, uint32_t *out)
+{
+	char *end;
+	unsigned long long v;
+
+	if (!*value || *value == '-' || *value == '+')
+		return false;
+
+	errno = 0;
+	v = strtoull(value, &end, 0);
+	if (errno || end == value || *end != '\0' || v > UINT32_MAX)
+		return false;
+
+	*out = (uint32_t)v;
+	return true;
+}
+
+static bool ethtool_ioctl(const char *ifname, void *data)
+{
+	struct ifreq ifr = { 0 };
+
+	strncpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name) - 1);
+	ifr.ifr_data = data;
+	return ioctl(sock_ioctl, SIOCETHTOOL, &ifr) >= 0;
+}
+
+static struct ethtool_gstrings *
+ethtool_get_gstrings(const char *ifname, uint32_t string_set, uint32_t count)
+{
+	struct ethtool_gstrings *strings;
+
+	if (!count)
+		return NULL;
+
+	strings = calloc(1, sizeof(*strings) + count * ETH_GSTRING_LEN);
+	if (!strings)
+		return NULL;
+
+	strings->cmd = ETHTOOL_GSTRINGS;
+	strings->string_set = string_set;
+	strings->len = count;
+	if (!ethtool_ioctl(ifname, strings) || strings->len != count) {
+		free(strings);
+		return NULL;
+	}
+
+	return strings;
+}
+
+static struct ethtool_gfeatures *
+ethtool_get_features(const char *ifname, uint32_t n_features, uint32_t *nblocks_out)
+{
+	uint32_t nblocks;
+	struct ethtool_gfeatures *features;
+
+	if (!n_features)
+		return NULL;
+
+	nblocks = (n_features + 31) / 32;
+	features = calloc(1, sizeof(*features) +
+			     sizeof(features->features[0]) * nblocks);
+	if (!features)
+		return NULL;
+
+	features->cmd = ETHTOOL_GFEATURES;
+	features->size = nblocks;
+	if (!ethtool_ioctl(ifname, features)) {
+		free(features);
+		return NULL;
+	}
+
+	*nblocks_out = nblocks;
+	return features;
+}
+
+static int ethtool_gstring_index(const struct ethtool_gstrings *strings,
+				 uint32_t count, const char *key)
+{
+	uint32_t i;
+
+	if (strlen(key) >= ETH_GSTRING_LEN)
+		return -1;
+
+	for (i = 0; i < count; i++) {
+		const char *name = (const char *)&strings->data[i * ETH_GSTRING_LEN];
+
+		if (!strncmp(name, key, ETH_GSTRING_LEN))
+			return (int)i;
+	}
+
+	return -1;
+}
+
+static int ethtool_priv_count(const char *ifname)
+{
+	struct ethtool_drvinfo drvinfo = { .cmd = ETHTOOL_GDRVINFO };
+
+	if (!ethtool_ioctl(ifname, &drvinfo))
+		return -1;
+
+	return drvinfo.n_priv_flags;
+}
+
+static bool ethtool_priv_get(const char *ifname, uint32_t *flags)
+{
+	struct ethtool_value eval = { .cmd = ETHTOOL_GPFLAGS };
+
+	if (!ethtool_ioctl(ifname, &eval))
+		return false;
+
+	*flags = eval.data;
+	return true;
+}
+
+static uint32_t ethtool_parse_params(struct device *dev, const char *family,
+				     struct blob_attr *blob,
+				     const struct ethtool_param_map *map,
+				     size_t map_len, const void *current,
+				     void *requested, bool warn)
+{
+	struct blob_attr *cur;
+	uint32_t mask = 0;
+	size_t rem;
+
+	blobmsg_for_each_attr(cur, blob, rem) {
+		struct ethtool_kv kv;
+		uint32_t value;
+		bool valid;
+		size_t i;
+
+		if (!parse_blobmsg_kv(dev, family, cur, &kv, warn))
+			continue;
+
+		for (i = 0; i < map_len; i++) {
+			if (!strcmp(kv.key, map[i].name))
+				break;
+		}
+		if (i == map_len) {
+			if (warn)
+				netifd_log_message(
+					L_WARNING,
+					"%s: %s parameter '%s' is unknown [value '%s']",
+					dev->ifname, family, kv.key, kv.value);
+			free(kv.buf);
+			continue;
+		}
+
+		if (map[i].is_bool) {
+			bool b = false;
+
+			valid = parse_bool_value(kv.value, &b);
+			if (valid)
+				value = b ? 1 : 0;
+		} else {
+			valid = parse_u32_value(kv.value, &value);
+		}
+		if (!valid) {
+			if (warn)
+				netifd_log_message(
+					L_WARNING,
+					"%s: %s parameter '%s' has invalid value '%s'",
+					dev->ifname, family, kv.key, kv.value);
+			free(kv.buf);
+			continue;
+		}
+
+		if (map[i].max_offset != ETHTOOL_PARAM_NO_MAX) {
+			uint32_t max = *(const uint32_t *)((const char *)current +
+							   map[i].max_offset);
+
+			if (value > max) {
+				if (warn)
+					netifd_log_message(
+						L_WARNING,
+						"%s: %s parameter '%s' value %u exceeds maximum %u",
+						dev->ifname, family, kv.key,
+						value, max);
+				free(kv.buf);
+				continue;
+			}
+		}
+
+		mask |= 1U << i;
+		if (requested)
+			*(uint32_t *)((char *)requested + map[i].offset) = value;
+		free(kv.buf);
+	}
+
+	return mask;
+}
+
+static bool ethtool_params_changed(const struct ethtool_param_map *map,
+				   size_t map_len, uint32_t mask,
+				   const void *current, const void *requested)
+{
+	size_t i;
+
+	for (i = 0; i < map_len; i++) {
+		if (!(mask & (1U << i)))
+			continue;
+		if (*(const uint32_t *)((const char *)current + map[i].offset) !=
+		    *(const uint32_t *)((const char *)requested + map[i].offset))
+			return true;
+	}
+	return false;
+}
+
+static void ethtool_log_param_mismatch(struct device *dev,
+				       const char *family,
+				       const struct ethtool_param_map *map,
+				       size_t idx, uint32_t cur,
+				       uint32_t req)
+{
+	const char *name = map[idx].name;
+
+	if (map[idx].is_bool)
+		netifd_log_message(
+			L_WARNING,
+			"%s: %s parameter '%s' is %s [requested %s]",
+			dev->ifname, family, name, cur ? "on" : "off",
+			req ? "on" : "off");
+	else
+		netifd_log_message(
+			L_WARNING,
+			"%s: %s parameter '%s' is %u [requested %u]",
+			dev->ifname, family, name, cur, req);
+}
+
+static void ethtool_log_params(struct device *dev, const char *family,
+			       const struct ethtool_param_map *map,
+			       size_t map_len, uint32_t mask,
+			       const void *current, const void *requested)
+{
+	size_t i;
+
+	for (i = 0; i < map_len; i++) {
+		const char *name;
+		uint32_t cur, req;
+
+		if (!(mask & (1U << i)))
+			continue;
+
+		name = map[i].name;
+		cur = *(const uint32_t *)((const char *)current + map[i].offset);
+		req = *(const uint32_t *)((const char *)requested + map[i].offset);
+		if (cur != req) {
+			ethtool_log_param_mismatch(dev, family, map, i, cur, req);
+			continue;
+		}
+		if (map[i].is_bool)
+			netifd_log_message(
+				L_INFO,
+				"%s: %s parameter '%s' set to %s",
+				dev->ifname, family, name,
+				req ? "on" : "off");
+		else
+			netifd_log_message(
+				L_INFO,
+				"%s: %s parameter '%s' set to %u",
+				dev->ifname, family, name, req);
+	}
+}
+
+static void ethtool_log_param_mismatches(struct device *dev,
+					 const char *family,
+					 const struct ethtool_param_map *map,
+					 size_t map_len, uint32_t mask,
+					 const void *current,
+					 const void *requested)
+{
+	size_t i;
+
+	for (i = 0; i < map_len; i++) {
+		uint32_t cur, req;
+
+		if (!(mask & (1U << i)))
+			continue;
+		cur = *(const uint32_t *)((const char *)current +
+					  map[i].offset);
+		req = *(const uint32_t *)((const char *)requested +
+					  map[i].offset);
+		if (cur != req)
+			ethtool_log_param_mismatch(dev, family, map, i,
+						   cur, req);
+	}
+}
+
+static void ethtool_log_param_targets(struct device *dev, const char *family,
+				      const struct ethtool_param_map *map,
+				      size_t map_len, uint32_t mask,
+				      const void *before, const void *target,
+				      const char *action)
+{
+	size_t i;
+
+	for (i = 0; i < map_len; i++) {
+		uint32_t tgt;
+
+		if (!(mask & (1U << i)))
+			continue;
+		tgt = *(const uint32_t *)((const char *)target +
+					  map[i].offset);
+		if (before &&
+		    *(const uint32_t *)((const char *)before +
+					map[i].offset) == tgt)
+			continue;
+		if (map[i].is_bool)
+			netifd_log_message(
+				L_WARNING,
+				"%s: failed to %s %s parameter '%s' to %s",
+				dev->ifname, action, family, map[i].name,
+				tgt ? "on" : "off");
+		else
+			netifd_log_message(
+				L_WARNING,
+				"%s: failed to %s %s parameter '%s' to %u",
+				dev->ifname, action, family, map[i].name,
+				tgt);
+	}
+}
+
+struct offload_alias {
+	const char *alias;
+	const char *canonical;
+};
+
+static const struct offload_alias offload_aliases[] = {
+	{ "sg", "tx-scatter-gather" },
+	{ "gso", "tx-generic-segmentation" },
+	{ "gro", "rx-gro" },
+	{ "lro", "rx-lro" },
+	{ "rx_gro_list", "rx-gro-list" },
+	{ "rx_udp_gro_forwarding", "rx-udp-gro-forwarding" },
+};
+
+static const char *const tso_feature_names[] = {
+	"tx-tcp-segmentation",
+	"tx-tcp-ecn-segmentation",
+	"tx-tcp-accecn-segmentation",
+	"tx-tcp-mangleid-segmentation",
+	"tx-tcp6-segmentation",
+};
+
+static size_t offload_lookup_names(const char *key, const char **names)
+{
+	size_t i;
+
+	if (!strcmp(key, "tso")) {
+		for (i = 0; i < ARRAY_SIZE(tso_feature_names); i++)
+			names[i] = tso_feature_names[i];
+		return i;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(offload_aliases); i++) {
+		if (!strcmp(key, offload_aliases[i].alias)) {
+			names[0] = offload_aliases[i].canonical;
+			return 1;
+		}
+	}
+
+	names[0] = key;
+	return 1;
+}
+
+static void ethtool_offload_collect(struct device *dev,
+				    struct blob_attr *blob,
+				    const struct ethtool_gstrings *feature_names,
+				    const struct ethtool_gfeatures *gfeatures,
+				    uint32_t n_features,
+				    struct ethtool_set_features_block *set_blocks,
+				    bool warn)
+{
+	const char *key_names[ARRAY_SIZE(tso_feature_names)];
+	struct blob_attr *cur;
+	size_t rem;
+	blobmsg_for_each_attr(cur, blob, rem) {
+		struct ethtool_kv kv;
+		size_t n_names, j;
+		bool enable, matched = false;
+
+		if (!parse_blobmsg_kv(dev, "offload", cur, &kv, warn))
+			continue;
+
+		if (!parse_bool_value(kv.value, &enable)) {
+			if (warn)
+				netifd_log_message(
+					L_WARNING,
+					"%s: offload feature '%s' has invalid value '%s'",
+					dev->ifname, kv.key, kv.value);
+			free(kv.buf);
+			continue;
+		}
+
+		n_names = offload_lookup_names(kv.key, key_names);
+		for (j = 0; j < n_names; j++) {
+			const struct ethtool_get_features_block *gblock;
+			struct ethtool_set_features_block *sblock;
+			uint32_t bit;
+			int idx;
+
+			idx = ethtool_gstring_index(feature_names, n_features, key_names[j]);
+			if (idx < 0) {
+				if (warn && n_names == 1)
+					netifd_log_message(
+						L_WARNING,
+						"%s: offload feature '%s' is unknown "
+						"[requested %s]",
+						dev->ifname, kv.key,
+						enable ? "on" : "off");
+				continue;
+			}
+
+			gblock = &gfeatures->features[idx / 32];
+			bit = 1U << (idx % 32);
+			if (gblock->never_changed & bit) {
+				if (warn && n_names == 1)
+					netifd_log_message(
+						L_WARNING,
+						"%s: offload feature '%s' cannot be changed "
+						"[fixed] [requested %s]",
+						dev->ifname, key_names[j],
+						enable ? "on" : "off");
+				continue;
+			}
+			if (!(gblock->available & bit)) {
+				if (warn && n_names == 1)
+					netifd_log_message(
+						L_WARNING,
+						"%s: offload feature '%s' is not available "
+						"[requested %s]",
+						dev->ifname, key_names[j],
+						enable ? "on" : "off");
+				continue;
+			}
+
+			matched = true;
+			sblock = &set_blocks[idx / 32];
+			sblock->valid |= bit;
+			if (enable)
+				sblock->requested |= bit;
+			else
+				sblock->requested &= ~bit;
+		}
+		if (!matched && warn && n_names > 1)
+			netifd_log_message(
+				L_WARNING,
+				"%s: offload feature '%s' has no supported features [requested %s]",
+				dev->ifname, kv.key, enable ? "on" : "off");
+		free(kv.buf);
+	}
+}
+
+static void ethtool_log_offload_request_failures(
+	struct device *dev, const char *action,
+	const struct ethtool_gstrings *feature_names, uint32_t n_features,
+	const struct ethtool_set_features_block *blocks, uint32_t nblocks)
+{
+	uint32_t b, i;
+
+	for (b = 0; b < nblocks; b++) {
+		uint32_t valid = blocks[b].valid;
+		uint32_t requested = blocks[b].requested;
+		uint32_t start = b * 32, end = start + 32;
+
+		if (!valid)
+			continue;
+		if (end > n_features)
+			end = n_features;
+		for (i = start; i < end; i++) {
+			uint32_t bit = 1U << (i % 32);
+
+			if (!(valid & bit))
+				continue;
+			netifd_log_message(
+				L_WARNING,
+				"%s: failed to %s offload feature '%.*s' to %s",
+				dev->ifname, action, (int)ETH_GSTRING_LEN,
+				(const char *)&feature_names->data[i * ETH_GSTRING_LEN],
+				(requested & bit) ? "on" : "off");
+		}
+	}
+}
+
+static void ethtool_log_offload_set_results(
+	struct device *dev, const struct ethtool_gstrings *feature_names,
+	uint32_t n_features,
+	const struct ethtool_set_features_block *blocks, uint32_t nblocks,
+	const struct ethtool_gfeatures *features)
+{
+	uint32_t b, i;
+
+	for (b = 0; b < nblocks; b++) {
+		uint32_t valid = blocks[b].valid;
+		uint32_t start = b * 32, end = start + 32;
+
+		if (!valid)
+			continue;
+		if (end > n_features)
+			end = n_features;
+		for (i = start; i < end; i++) {
+			uint32_t bit = 1U << (i % 32);
+			const char *name;
+			bool active, desired;
+
+			if (!(valid & bit))
+				continue;
+			name = (const char *)&feature_names->data[i * ETH_GSTRING_LEN];
+			active = !!(features->features[b].active & bit);
+			desired = !!(blocks[b].requested & bit);
+			if (active == desired)
+				netifd_log_message(
+					L_INFO,
+					"%s: offload feature '%.*s' set to %s",
+					dev->ifname, (int)ETH_GSTRING_LEN,
+					name, active ? "on" : "off");
+			else
+				netifd_log_message(
+					L_WARNING,
+					"%s: offload feature '%.*s' is %s "
+					"[requested %s]",
+					dev->ifname, (int)ETH_GSTRING_LEN,
+					name, active ? "on" : "off",
+					desired ? "on" : "off");
+		}
+	}
+}
+
+static void ethtool_priv_parse_request(struct device *dev,
+				       struct blob_attr *blob,
+				       const struct ethtool_gstrings *flag_names,
+				       uint32_t n_flags, bool warn,
+				       uint32_t *mask_out, uint32_t *enable_out)
+{
+	struct blob_attr *cur;
+	uint32_t mask = 0, enable = 0;
+	size_t rem;
+
+	blobmsg_for_each_attr(cur, blob, rem) {
+		struct ethtool_kv kv;
+		bool on;
+		int idx;
+
+		if (!parse_blobmsg_kv(dev, "priv", cur, &kv, warn))
+			continue;
+
+		if (!parse_bool_value(kv.value, &on)) {
+			if (warn)
+				netifd_log_message(
+					L_WARNING,
+					"%s: priv flag '%s' has invalid value '%s'",
+					dev->ifname, kv.key, kv.value);
+			free(kv.buf);
+			continue;
+		}
+
+		idx = ethtool_gstring_index(flag_names, n_flags, kv.key);
+		if (idx < 0) {
+			if (warn)
+				netifd_log_message(
+					L_WARNING,
+					"%s: priv flag '%s' is unknown [requested %s]",
+					dev->ifname, kv.key,
+					on ? "on" : "off");
+			free(kv.buf);
+			continue;
+		}
+		if (idx >= 32) {
+			if (warn)
+				netifd_log_message(
+					L_WARNING,
+					"%s: priv flag '%s' exceeds supported flag count "
+					"[requested %s]",
+					dev->ifname, kv.key,
+					on ? "on" : "off");
+			free(kv.buf);
+			continue;
+		}
+
+		mask |= 1U << idx;
+		if (on)
+			enable |= 1U << idx;
+		else
+			enable &= ~(1U << idx);
+		free(kv.buf);
+	}
+
+	*mask_out = mask;
+	*enable_out = enable;
+}
+
+static bool ethtool_log_priv_mismatches(
+	struct device *dev, const struct ethtool_gstrings *flag_names,
+	uint32_t mask, uint32_t current_flags, uint32_t requested_flags)
+{
+	uint32_t i;
+	bool all_match = true;
+
+	for (i = 0; i < 32; i++) {
+		uint32_t bit = 1U << i;
+		bool cur, req;
+
+		if (!(mask & bit))
+			continue;
+		cur = !!(current_flags & bit);
+		req = !!(requested_flags & bit);
+		if (cur == req)
+			continue;
+		all_match = false;
+		netifd_log_message(
+			L_WARNING,
+			"%s: priv flag '%.*s' is %s [requested %s]",
+			dev->ifname, (int)ETH_GSTRING_LEN,
+			(const char *)&flag_names->data[i * ETH_GSTRING_LEN],
+			cur ? "on" : "off", req ? "on" : "off");
+	}
+	return all_match;
+}
+
+static void ethtool_log_priv_targets(
+	struct device *dev, const struct ethtool_gstrings *flag_names,
+	uint32_t mask, const uint32_t *before_flags, uint32_t target_flags,
+	const char *action)
+{
+	uint32_t i;
+
+	for (i = 0; i < 32; i++) {
+		uint32_t bit = 1U << i;
+		bool target;
+
+		if (!(mask & bit))
+			continue;
+		target = !!(target_flags & bit);
+		if (before_flags &&
+		    !!(before_flags[0] & bit) == target)
+			continue;
+		netifd_log_message(
+			L_WARNING,
+			"%s: failed to %s priv flag '%.*s' to %s",
+			dev->ifname, action, (int)ETH_GSTRING_LEN,
+			(const char *)&flag_names->data[i * ETH_GSTRING_LEN],
+			target ? "on" : "off");
+	}
+}
+
+static void system_set_ethtool_offload(struct device *dev)
+{
+	struct blob_attr *blob = dev->ethtool_offload;
+	struct ethtool_gstrings *feature_names;
+	struct ethtool_gfeatures *features;
+	struct ethtool_sfeatures *sfeatures;
+	uint32_t n_features, nblocks;
+	bool need_update = false, any_requested = false, ioctl_ok = true;
+	uint32_t b;
+
+	if (!blob)
+		return;
+
+	int32_t count = ethtool_feature_count(dev->ifname);
+	if (count <= 0) {
+		netifd_log_message(L_WARNING, "%s: cannot determine number of offload features", dev->ifname);
+		return;
+	}
+	n_features = (uint32_t)count;
+
+	feature_names = ethtool_get_gstrings(dev->ifname, ETH_SS_FEATURES, n_features);
+	if (!feature_names) {
+		netifd_log_message(L_WARNING, "%s: failed to query offload feature names", dev->ifname);
+		return;
+	}
+
+	features = ethtool_get_features(dev->ifname, n_features, &nblocks);
+	if (!features) {
+		netifd_log_message(L_WARNING, "%s: failed to query current offload features", dev->ifname);
+		free(feature_names);
+		return;
+	}
+
+	sfeatures = calloc(1, sizeof(*sfeatures) +
+			     sizeof(sfeatures->features[0]) * nblocks);
+	if (!sfeatures) {
+		netifd_log_message(
+			L_WARNING,
+			"%s: cannot allocate memory for setting offload features",
+			dev->ifname);
+		free(features);
+		free(feature_names);
+		return;
+	}
+	sfeatures->cmd = ETHTOOL_SFEATURES;
+	sfeatures->size = nblocks;
+
+	ethtool_offload_collect(dev, blob, feature_names, features,
+				n_features, sfeatures->features, true);
+
+	for (b = 0; b < nblocks; b++) {
+		uint32_t valid = sfeatures->features[b].valid;
+
+		if (!valid)
+			continue;
+		any_requested = true;
+		if (((features->features[b].active ^ sfeatures->features[b].requested) & valid) ||
+		    ((features->features[b].requested ^ sfeatures->features[b].requested) & valid))
+			need_update = true;
+	}
+
+	if (!any_requested) {
+		free(sfeatures);
+		free(features);
+		free(feature_names);
+		return;
+	}
+
+	if (need_update) {
+		struct ethtool_gfeatures *updated;
+
+		ioctl_ok = ethtool_ioctl(dev->ifname, sfeatures);
+		if (!ioctl_ok)
+			netifd_log_message(
+				L_WARNING,
+				"%s: failed to set offload features",
+				dev->ifname);
+
+		updated = ethtool_get_features(dev->ifname, n_features,
+					       &nblocks);
+		if (!updated) {
+			netifd_log_message(
+				L_WARNING,
+				"%s: failed to re-query current offload features",
+				dev->ifname);
+			ethtool_log_offload_request_failures(
+				dev, "set", feature_names, n_features,
+				sfeatures->features, sfeatures->size);
+		} else {
+			free(features);
+			features = updated;
+			ethtool_log_offload_set_results(
+				dev, feature_names, n_features,
+				sfeatures->features, sfeatures->size, features);
+		}
+	} else {
+		netifd_log_message(L_INFO, "%s: offload features already set as requested", dev->ifname);
+	}
+
+	free(sfeatures);
+	free(features);
+	free(feature_names);
+}
+
+static void system_set_ethtool_params(struct device *dev,
+				      enum ethtool_family_id id,
+				      struct blob_attr *blob)
+{
+	const struct ethtool_family *family = &ethtool_families[id];
+	union ethtool_family_data current, before, requested;
+	uint32_t wanted;
+
+	if (!blob)
+		return;
+
+	memset(&current, 0, sizeof(current));
+	memcpy(&current, &family->get_cmd, sizeof(family->get_cmd));
+	if (!ethtool_ioctl(dev->ifname, &current)) {
+		netifd_log_message(
+			L_WARNING,
+			"%s: failed to query current %s parameters",
+			dev->ifname, family->name);
+		return;
+	}
+
+	before = current;
+	requested = current;
+	memcpy(&requested, &family->set_cmd, sizeof(family->set_cmd));
+	wanted = ethtool_parse_params(dev, family->name, blob,
+				      family->params, family->n_params,
+				      &current, &requested, true);
+	if (!wanted)
+		return;
+
+	if (ethtool_params_changed(family->params, family->n_params, wanted,
+				   &current, &requested)) {
+		if (!ethtool_ioctl(dev->ifname, &requested)) {
+			netifd_log_message(
+				L_WARNING,
+				"%s: failed to set %s parameters",
+				dev->ifname, family->name);
+			ethtool_log_param_mismatches(
+				dev, family->name, family->params,
+				family->n_params, wanted, &current,
+				&requested);
+			return;
+		}
+		memcpy(&current, &family->get_cmd, sizeof(family->get_cmd));
+		if (!ethtool_ioctl(dev->ifname, &current)) {
+			netifd_log_message(
+				L_WARNING,
+				"%s: failed to re-query current %s parameters",
+				dev->ifname, family->name);
+			ethtool_log_param_targets(
+				dev, family->name, family->params,
+				family->n_params, wanted, &before,
+				&requested, "verify");
+			return;
+		}
+		ethtool_log_params(dev, family->name, family->params,
+				   family->n_params, wanted, &current,
+				   &requested);
+	} else {
+		netifd_log_message(
+			L_INFO,
+			"%s: %s parameters already set as requested",
+			dev->ifname, family->name);
+	}
+}
+
+static void system_set_ethtool_priv(struct device *dev)
+{
+	struct blob_attr *blob = dev->ethtool_priv;
+	struct ethtool_gstrings *flag_names;
+	uint32_t current_flags, requested_flags;
+	uint32_t mask, enable;
+	int32_t n_flags;
+
+	if (!blob)
+		return;
+
+	n_flags = ethtool_priv_count(dev->ifname);
+	if (n_flags <= 0) {
+		netifd_log_message(L_WARNING, "%s: failed to get priv flag count", dev->ifname);
+		return;
+	}
+
+	flag_names = ethtool_get_gstrings(dev->ifname, ETH_SS_PRIV_FLAGS, (uint32_t)n_flags);
+	if (!flag_names) {
+		netifd_log_message(L_WARNING, "%s: failed to get priv flag names", dev->ifname);
+		return;
+	}
+
+	if (!ethtool_priv_get(dev->ifname, &current_flags)) {
+		netifd_log_message(L_WARNING, "%s: failed to get priv flags", dev->ifname);
+		free(flag_names);
+		return;
+	}
+
+	ethtool_priv_parse_request(dev, blob, flag_names, (uint32_t)n_flags,
+				   true, &mask, &enable);
+	if (!mask) {
+		free(flag_names);
+		return;
+	}
+	requested_flags = (current_flags & ~mask) | (enable & mask);
+
+	if (requested_flags != current_flags) {
+		uint32_t updated_flags;
+		struct ethtool_value eval = {
+			.cmd = ETHTOOL_SPFLAGS,
+			.data = requested_flags,
+		};
+
+		if (!ethtool_ioctl(dev->ifname, &eval)) {
+			netifd_log_message(
+				L_WARNING,
+				"%s: failed to set priv flags",
+				dev->ifname);
+			ethtool_log_priv_mismatches(dev, flag_names, mask,
+						   current_flags,
+						   requested_flags);
+		} else if (!ethtool_priv_get(dev->ifname, &updated_flags)) {
+			netifd_log_message(
+				L_WARNING,
+				"%s: failed to re-query current priv flags",
+				dev->ifname);
+			ethtool_log_priv_targets(dev, flag_names, mask,
+						  &current_flags,
+						  requested_flags, "verify");
+		} else if (ethtool_log_priv_mismatches(dev, flag_names, mask,
+						       updated_flags,
+						       requested_flags)) {
+			netifd_log_message(
+				L_INFO,
+				"%s: priv flags updated",
+				dev->ifname);
+		}
+	} else {
+		netifd_log_message(
+			L_INFO,
+			"%s: priv flags already set as requested",
+			dev->ifname);
+	}
+	free(flag_names);
+}
+
+struct ethtool_saved_state {
+	bool has_ring;
+	struct ethtool_ringparam ring;
+	uint32_t ring_mask;
+	bool has_coalesce;
+	struct ethtool_coalesce coalesce;
+	uint32_t coalesce_mask;
+	bool has_channels;
+	struct ethtool_channels channels;
+	uint32_t channels_mask;
+	bool has_priv;
+	uint32_t priv_flags;
+	uint32_t priv_mask;
+	struct ethtool_gstrings *priv_names;
+	bool has_offload;
+	uint32_t n_features;
+	uint32_t nblocks;
+	struct ethtool_get_features_block *offload_original;
+	struct ethtool_set_features_block *offload_configured;
+	struct ethtool_gstrings *offload_names;
+};
+
+static void ethtool_log_offload_restore_results(
+	struct device *dev,
+	const struct ethtool_gstrings *feature_names, uint32_t n_features,
+	const struct ethtool_saved_state *saved,
+	const struct ethtool_gfeatures *features, bool ioctl_ok)
+{
+	uint32_t b, i;
+
+	for (b = 0; b < saved->nblocks; b++) {
+		uint32_t valid = saved->offload_configured[b].valid;
+		uint32_t start = b * 32, end = start + 32;
+
+		if (!valid)
+			continue;
+		if (end > n_features)
+			end = n_features;
+		for (i = start; i < end; i++) {
+			uint32_t bit = 1U << (i % 32);
+			const char *name;
+			bool expected_active, expected_requested;
+			bool active, requested;
+
+			if (!(valid & bit))
+				continue;
+			name = (const char *)&feature_names->data[i * ETH_GSTRING_LEN];
+			expected_active =
+				!!(saved->offload_original[b].active & bit);
+			expected_requested =
+				!!(saved->offload_original[b].requested & bit);
+			if (!features) {
+				if (ioctl_ok)
+					netifd_log_message(
+						L_WARNING,
+						"%s: offload feature '%.*s' "
+						"restore could not be verified "
+						"[expected active %s, requested %s]",
+						dev->ifname,
+						(int)ETH_GSTRING_LEN, name,
+						expected_active ? "on" : "off",
+						expected_requested ?
+							"on" : "off");
+				else
+					netifd_log_message(
+						L_WARNING,
+						"%s: failed to restore offload "
+						"feature '%.*s' [expected active "
+						"%s, requested %s]",
+						dev->ifname,
+						(int)ETH_GSTRING_LEN, name,
+						expected_active ? "on" : "off",
+						expected_requested ?
+							"on" : "off");
+				continue;
+			}
+			active = !!(features->features[b].active & bit);
+			requested = !!(features->features[b].requested & bit);
+			if (active == expected_active &&
+			    requested == expected_requested)
+				continue;
+			netifd_log_message(
+				L_WARNING,
+				"%s: failed to restore offload feature '%.*s': "
+				"active %s [expected %s], requested %s "
+				"[expected %s]",
+				dev->ifname, (int)ETH_GSTRING_LEN, name,
+				active ? "on" : "off",
+				expected_active ? "on" : "off",
+				requested ? "on" : "off",
+				expected_requested ? "on" : "off");
+		}
+	}
+}
+
+static void ethtool_saved_state_free(struct ethtool_saved_state *saved)
+{
+	if (!saved)
+		return;
+	free(saved->offload_original);
+	free(saved->offload_configured);
+	free(saved->offload_names);
+	free(saved->priv_names);
+	free(saved);
+}
+
+static void system_capture_ethtool_params(struct device *dev,
+					  enum ethtool_family_id id,
+					  struct blob_attr *blob,
+					  void *saved_data,
+					  uint32_t *saved_mask,
+					  bool *has_saved)
+{
+	const struct ethtool_family *family = &ethtool_families[id];
+	union ethtool_family_data current;
+	uint32_t mask;
+
+	if (!blob)
+		return;
+
+	memset(&current, 0, sizeof(current));
+	memcpy(&current, &family->get_cmd, sizeof(family->get_cmd));
+	if (!ethtool_ioctl(dev->ifname, &current))
+		return;
+	mask = ethtool_parse_params(dev, family->name, blob,
+				    family->params, family->n_params,
+				    &current, NULL, false);
+	if (!mask)
+		return;
+	memcpy(saved_data, &current, family->size);
+	*saved_mask = mask;
+	*has_saved = true;
+}
+
+static void system_capture_priv(struct device *dev, struct ethtool_saved_state *saved)
+{
+	struct ethtool_gstrings *flag_names;
+	uint32_t current_flags, mask, enable;
+	int32_t n_flags;
+
+	if (!dev->ethtool_priv)
+		return;
+
+	n_flags = ethtool_priv_count(dev->ifname);
+	if (n_flags <= 0)
+		return;
+
+	flag_names = ethtool_get_gstrings(dev->ifname, ETH_SS_PRIV_FLAGS, (uint32_t)n_flags);
+	if (!flag_names)
+		return;
+	if (!ethtool_priv_get(dev->ifname, &current_flags)) {
+		free(flag_names);
+		return;
+	}
+
+	ethtool_priv_parse_request(dev, dev->ethtool_priv, flag_names,
+				   (uint32_t)n_flags, false, &mask, &enable);
+	if (!mask) {
+		free(flag_names);
+		return;
+	}
+
+	saved->priv_flags = current_flags;
+	saved->priv_mask = mask;
+	saved->priv_names = flag_names;
+	saved->has_priv = true;
+}
+
+static void system_capture_offload(struct device *dev, struct ethtool_saved_state *saved)
+{
+	struct ethtool_gstrings *feature_names;
+	struct ethtool_gfeatures *features;
+	struct ethtool_set_features_block *configured;
+	uint32_t n_features, nblocks;
+	bool any = false;
+	uint32_t b;
+	int32_t count;
+
+	if (!dev->ethtool_offload)
+		return;
+
+	count = ethtool_feature_count(dev->ifname);
+	if (count <= 0)
+		return;
+	n_features = (uint32_t)count;
+
+	feature_names = ethtool_get_gstrings(dev->ifname, ETH_SS_FEATURES, n_features);
+	if (!feature_names)
+		return;
+	features = ethtool_get_features(dev->ifname, n_features, &nblocks);
+	if (!features) {
+		free(feature_names);
+		return;
+	}
+
+	configured = calloc(nblocks, sizeof(*configured));
+	if (!configured) {
+		netifd_log_message(
+			L_WARNING,
+			"%s: cannot allocate memory for configured offload features",
+			dev->ifname);
+		free(features);
+		free(feature_names);
+		return;
+	}
+
+	ethtool_offload_collect(dev, dev->ethtool_offload, feature_names,
+				features, n_features, configured, false);
+	for (b = 0; b < nblocks; b++) {
+		if (configured[b].valid) {
+			any = true;
+			break;
+		}
+	}
+	if (!any) {
+		free(configured);
+		free(features);
+		free(feature_names);
+		return;
+	}
+
+	saved->offload_original =
+		calloc(nblocks, sizeof(*saved->offload_original));
+	if (!saved->offload_original) {
+		netifd_log_message(
+			L_WARNING,
+			"%s: cannot allocate memory for original offload features",
+			dev->ifname);
+		free(configured);
+		free(features);
+		free(feature_names);
+		return;
+	}
+	memcpy(saved->offload_original, features->features,
+	       nblocks * sizeof(*saved->offload_original));
+	saved->offload_configured = configured;
+	saved->offload_names = feature_names;
+	saved->n_features = n_features;
+	saved->nblocks = nblocks;
+	saved->has_offload = true;
+	free(features);
+}
+
+static void system_capture_ethtool_settings(struct device *dev)
+{
+	uint64_t flags = dev->settings.flags;
+	struct ethtool_saved_state *saved;
+
+	if (!(flags & (DEV_OPT_OFFLOAD | DEV_OPT_RING | DEV_OPT_COALESCE |
+		       DEV_OPT_CHANNELS | DEV_OPT_PRIV)))
+		return;
+
+	ethtool_saved_state_free(dev->ethtool_saved);
+	dev->ethtool_saved = NULL;
+
+	saved = calloc(1, sizeof(*saved));
+	if (!saved) {
+		netifd_log_message(
+			L_WARNING,
+			"%s: failed to allocate ethtool restore state",
+			dev->ifname);
+		return;
+	}
+
+	if ((flags & DEV_OPT_RING) && dev->ethtool_ring)
+		system_capture_ethtool_params(
+			dev, ETHTOOL_FAMILY_RING, dev->ethtool_ring,
+			&saved->ring, &saved->ring_mask, &saved->has_ring);
+	if ((flags & DEV_OPT_COALESCE) && dev->ethtool_coalesce)
+		system_capture_ethtool_params(
+			dev, ETHTOOL_FAMILY_COALESCE, dev->ethtool_coalesce,
+			&saved->coalesce, &saved->coalesce_mask,
+			&saved->has_coalesce);
+	if ((flags & DEV_OPT_CHANNELS) && dev->ethtool_channels)
+		system_capture_ethtool_params(
+			dev, ETHTOOL_FAMILY_CHANNELS, dev->ethtool_channels,
+			&saved->channels, &saved->channels_mask,
+			&saved->has_channels);
+	if ((flags & DEV_OPT_PRIV) && dev->ethtool_priv)
+		system_capture_priv(dev, saved);
+	if ((flags & DEV_OPT_OFFLOAD) && dev->ethtool_offload)
+		system_capture_offload(dev, saved);
+
+	if (!saved->has_ring && !saved->has_coalesce && !saved->has_channels &&
+	    !saved->has_priv && !saved->has_offload) {
+		ethtool_saved_state_free(saved);
+		return;
+	}
+	dev->ethtool_saved = saved;
+}
+
+static void system_restore_ethtool_params(
+	struct device *dev, enum ethtool_family_id id,
+	const void *saved_data, uint32_t saved_mask)
+{
+	const struct ethtool_family *family = &ethtool_families[id];
+	union ethtool_family_data current, requested;
+	size_t i;
+
+	memset(&current, 0, sizeof(current));
+	memcpy(&current, &family->get_cmd, sizeof(family->get_cmd));
+	if (!ethtool_ioctl(dev->ifname, &current)) {
+		netifd_log_message(
+			L_WARNING,
+			"%s: failed to query %s parameters for restore",
+			dev->ifname, family->name);
+		ethtool_log_param_targets(
+			dev, family->name, family->params,
+			family->n_params, saved_mask, NULL,
+			saved_data, "restore");
+		return;
+	}
+	requested = current;
+	memcpy(&requested, &family->set_cmd, sizeof(family->set_cmd));
+	for (i = 0; i < family->n_params; i++) {
+		if (!(saved_mask & (1U << i)))
+			continue;
+		*(uint32_t *)((char *)&requested +
+			      family->params[i].offset) =
+			*(const uint32_t *)((const char *)saved_data +
+					    family->params[i].offset);
+	}
+	if (!ethtool_params_changed(family->params, family->n_params,
+				    saved_mask, &current, &requested))
+		return;
+	if (!ethtool_ioctl(dev->ifname, &requested)) {
+		netifd_log_message(
+			L_WARNING,
+			"%s: failed to restore %s parameters",
+			dev->ifname, family->name);
+		ethtool_log_param_mismatches(
+			dev, family->name, family->params,
+			family->n_params, saved_mask, &current,
+			&requested);
+		return;
+	}
+
+	memcpy(&current, &family->get_cmd, sizeof(family->get_cmd));
+	if (!ethtool_ioctl(dev->ifname, &current)) {
+		netifd_log_message(
+			L_WARNING,
+			"%s: failed to re-query %s parameters after restore",
+			dev->ifname, family->name);
+		ethtool_log_param_targets(
+			dev, family->name, family->params,
+			family->n_params, saved_mask, NULL,
+			saved_data, "restore");
+		return;
+	}
+	ethtool_log_param_mismatches(
+		dev, family->name, family->params,
+		family->n_params, saved_mask, &current, saved_data);
+}
+
+static void system_restore_priv(struct device *dev,
+				const struct ethtool_saved_state *saved)
+{
+	uint32_t current_flags, restored, updated_flags;
+
+	if (!ethtool_priv_get(dev->ifname, &current_flags)) {
+		netifd_log_message(
+			L_WARNING,
+			"%s: failed to get priv flags for restore",
+			dev->ifname);
+		ethtool_log_priv_targets(dev, saved->priv_names,
+					 saved->priv_mask, NULL,
+					 saved->priv_flags, "restore");
+		return;
+	}
+	restored = (current_flags & ~saved->priv_mask) |
+		   (saved->priv_flags & saved->priv_mask);
+	if (restored == current_flags)
+		return;
+	{
+		struct ethtool_value eval = {
+			.cmd = ETHTOOL_SPFLAGS,
+			.data = restored,
+		};
+
+		if (!ethtool_ioctl(dev->ifname, &eval)) {
+			netifd_log_message(
+				L_WARNING,
+				"%s: failed to restore priv flags",
+				dev->ifname);
+			ethtool_log_priv_mismatches(dev, saved->priv_names,
+						    saved->priv_mask,
+						    current_flags,
+						    restored);
+			return;
+		}
+	}
+	if (!ethtool_priv_get(dev->ifname, &updated_flags)) {
+		netifd_log_message(
+			L_WARNING,
+			"%s: failed to re-query priv flags after restore",
+			dev->ifname);
+		ethtool_log_priv_targets(dev, saved->priv_names,
+					 saved->priv_mask, NULL,
+					 restored, "restore");
+		return;
+	}
+	ethtool_log_priv_mismatches(dev, saved->priv_names, saved->priv_mask,
+				    updated_flags, restored);
+}
+
+static void system_restore_offload(struct device *dev,
+				   const struct ethtool_saved_state *saved)
+{
+	struct ethtool_sfeatures *sfeatures;
+	struct ethtool_gfeatures *features;
+	uint32_t b, nblocks;
+	bool any = false, ioctl_ok = true;
+
+	sfeatures = calloc(1, sizeof(*sfeatures) +
+			     sizeof(sfeatures->features[0]) * saved->nblocks);
+	if (!sfeatures) {
+		netifd_log_message(
+			L_WARNING,
+			"%s: failed to allocate offload restore request",
+			dev->ifname);
+		return;
+	}
+	sfeatures->cmd = ETHTOOL_SFEATURES;
+	sfeatures->size = saved->nblocks;
+	for (b = 0; b < saved->nblocks; b++) {
+		uint32_t valid = saved->offload_configured[b].valid;
+
+		sfeatures->features[b].valid = valid;
+		sfeatures->features[b].requested =
+			saved->offload_original[b].requested & valid;
+		if (valid)
+			any = true;
+	}
+	if (!any) {
+		free(sfeatures);
+		return;
+	}
+
+	ioctl_ok = ethtool_ioctl(dev->ifname, sfeatures);
+	if (!ioctl_ok)
+		netifd_log_message(
+			L_WARNING,
+			"%s: failed to restore offload features",
+			dev->ifname);
+
+	features = ethtool_get_features(dev->ifname, saved->n_features,
+					&nblocks);
+	if (!features) {
+		netifd_log_message(
+			L_WARNING,
+			"%s: failed to query current offload features after restore",
+			dev->ifname);
+		ethtool_log_offload_restore_results(
+			dev, saved->offload_names, saved->n_features,
+			saved, NULL, ioctl_ok);
+	} else {
+		ethtool_log_offload_restore_results(
+			dev, saved->offload_names, saved->n_features,
+			saved, features, ioctl_ok);
+		free(features);
+	}
+	free(sfeatures);
+}
+
+static struct ethtool_saved_state *
+system_if_restorable_ethtool_state(struct device *dev)
+{
+	struct ethtool_saved_state *saved = dev->ethtool_saved;
+
+	if (!saved)
+		return NULL;
+	if (system_if_resolve(dev) > 0)
+		return saved;
+	dev->ethtool_saved = NULL;
+	ethtool_saved_state_free(saved);
+	return NULL;
+}
+
+void system_if_restore_ethtool_settings_before_down(struct device *dev)
+{
+	struct ethtool_saved_state *saved =
+		system_if_restorable_ethtool_state(dev);
+
+	if (!saved)
+		return;
+
+	if (saved->has_offload)
+		system_restore_offload(dev, saved);
+	if (saved->has_coalesce)
+		system_restore_ethtool_params(
+			dev, ETHTOOL_FAMILY_COALESCE, &saved->coalesce,
+			saved->coalesce_mask);
+}
+
+void system_if_restore_ethtool_settings_after_down(struct device *dev)
+{
+	struct ethtool_saved_state *saved =
+		system_if_restorable_ethtool_state(dev);
+
+	if (!saved)
+		return;
+
+	if (saved->has_ring)
+		system_restore_ethtool_params(
+			dev, ETHTOOL_FAMILY_RING, &saved->ring,
+			saved->ring_mask);
+	if (saved->has_channels)
+		system_restore_ethtool_params(
+			dev, ETHTOOL_FAMILY_CHANNELS, &saved->channels,
+			saved->channels_mask);
+	if (saved->has_priv)
+		system_restore_priv(dev, saved);
+
+	dev->ethtool_saved = NULL;
+	ethtool_saved_state_free(saved);
+}
+
+void system_if_free_ethtool_state(struct device *dev)
+{
+	ethtool_saved_state_free(dev->ethtool_saved);
+	dev->ethtool_saved = NULL;
+}
+
 static void
 system_set_ethtool_settings(struct device *dev, struct device_settings *s)
 {
@@ -2894,6 +4612,11 @@ system_set_ethtool_settings(struct device *dev, struct device_settings *s)
 static void
 system_set_ethtool_settings_after_up(struct device *dev, struct device_settings *s)
 {
+	if ((s->flags & DEV_OPT_OFFLOAD) && dev->ethtool_offload)
+		system_set_ethtool_offload(dev);
+	if ((s->flags & DEV_OPT_COALESCE) && dev->ethtool_coalesce)
+		system_set_ethtool_params(dev, ETHTOOL_FAMILY_COALESCE,
+					  dev->ethtool_coalesce);
 	if (s->flags & DEV_OPT_GRO)
 		system_set_ethtool_gro(dev, s);
 }
@@ -3071,6 +4794,8 @@ system_if_get_settings(struct device *dev, struct device_settings *s)
 		s->flags |= DEV_OPT_MASTER;
 	}
 #endif
+
+	system_capture_ethtool_settings(dev);
 }
 
 void
@@ -3209,6 +4934,14 @@ system_if_apply_settings(struct device *dev, struct device_settings *s, uint64_t
 		system_set_drop_unsolicited_na(dev, s->drop_unsolicited_na ? "1" : "0");
 	if (apply_mask & DEV_OPT_ARP_ACCEPT)
 		system_set_arp_accept(dev, s->arp_accept ? "1" : "0");
+	if ((apply_mask & DEV_OPT_RING) && dev->ethtool_ring)
+		system_set_ethtool_params(dev, ETHTOOL_FAMILY_RING,
+					  dev->ethtool_ring);
+	if ((apply_mask & DEV_OPT_PRIV) && dev->ethtool_priv)
+		system_set_ethtool_priv(dev);
+	if ((apply_mask & DEV_OPT_CHANNELS) && dev->ethtool_channels)
+		system_set_ethtool_params(dev, ETHTOOL_FAMILY_CHANNELS,
+					  dev->ethtool_channels);
 	if (apply_mask & (DEV_OPT_SPEED | DEV_OPT_DUPLEX |
 			  DEV_OPT_PAUSE | DEV_OPT_ASYM_PAUSE |
 			  DEV_OPT_RXPAUSE | DEV_OPT_TXPAUSE |

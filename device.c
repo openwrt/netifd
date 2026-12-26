@@ -212,8 +212,10 @@ static int set_device_state(struct device *dev, bool state)
 
 		system_if_apply_settings_after_up(dev, &dev->settings);
 	} else {
+		system_if_restore_ethtool_settings_before_down(dev);
 		if (!dev->external)
 			system_if_down(dev);
+		system_if_restore_ethtool_settings_after_down(dev);
 		system_if_apply_settings(dev, &dev->orig_settings, dev->orig_settings.flags);
 
 		/* Restore any settings present in UCI which may have
@@ -1322,6 +1324,7 @@ device_free(struct device *dev)
 	free(dev->ethtool_coalesce);
 	free(dev->ethtool_channels);
 	free(dev->ethtool_priv);
+	system_if_free_ethtool_state(dev);
 	dev->type->free(dev);
 }
 
