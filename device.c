@@ -91,6 +91,7 @@ static const struct blobmsg_policy dev_attrs[__DEV_ATTR_MAX] = {
 	[DEV_ATTR_PSE_PODL] = { .name = "pse_podl", .type = BLOBMSG_TYPE_BOOL },
 	[DEV_ATTR_PSE_POWER_LIMIT] = { .name = "pse_power_limit", .type = BLOBMSG_TYPE_INT32 },
 	[DEV_ATTR_PSE_PRIORITY] = { .name = "pse_priority", .type = BLOBMSG_TYPE_INT32 },
+	[DEV_ATTR_WOL] = { .name = "wol", .type = BLOBMSG_TYPE_ARRAY },
 };
 
 const struct uci_blob_param_list device_attr_list = {
@@ -200,7 +201,8 @@ static int set_device_state(struct device *dev, bool state)
 		/* Only keep orig settings based on what needs to be set */
 		dev->orig_settings.valid_flags = dev->orig_settings.flags;
 		dev->orig_settings.flags &= dev->settings.flags;
-		system_if_apply_settings(dev, &dev->settings, dev->settings.flags);
+		system_if_apply_settings(dev, &dev->settings,
+					 dev->settings.flags & ~DEV_OPT_WOL);
 
 		if (!dev->external)
 			system_if_up(dev);
@@ -209,7 +211,8 @@ static int set_device_state(struct device *dev, bool state)
 	} else {
 		if (!dev->external)
 			system_if_down(dev);
-		system_if_apply_settings(dev, &dev->orig_settings, dev->orig_settings.flags);
+		system_if_apply_settings(dev, &dev->orig_settings,
+				dev->orig_settings.flags & ~DEV_OPT_WOL);
 
 		/* Restore any settings present in UCI which may have
 		 * failed to apply so that they will be re-attempted
@@ -376,6 +379,7 @@ device_merge_settings(struct device *dev, struct device_settings *n)
 	n->pse_podl = s->flags & DEV_OPT_PSE_PODL ? s->pse_podl : os->pse_podl;
 	n->pse_power_limit = s->flags & DEV_OPT_PSE_POWER_LIMIT ? s->pse_power_limit : os->pse_power_limit;
 	n->pse_priority = s->flags & DEV_OPT_PSE_PRIORITY ? s->pse_priority : os->pse_priority;
+	n->wol = s->flags & DEV_OPT_WOL ? s->wol : os->wol;
 	n->flags = s->flags | os->flags | os->valid_flags;
 }
 
@@ -735,6 +739,82 @@ device_init_settings(struct device *dev, struct blob_attr **tb)
 	if ((cur = tb[DEV_ATTR_PSE_PRIORITY])) {
 		s->pse_priority = blobmsg_get_u32(cur);
 		s->flags |= DEV_OPT_PSE_PRIORITY;
+	}
+
+	dev->wol_warned = false;
+	if ((cur = tb[DEV_ATTR_WOL])) {
+		static const struct {
+			const char *name;
+			unsigned int flag;
+		} wol_modes[] = {
+			{ "d", 0 },
+			{ "p", DEV_WOL_PHY },
+			{ "u", DEV_WOL_UCAST },
+			{ "m", DEV_WOL_MCAST },
+			{ "b", DEV_WOL_BCAST },
+			{ "a", DEV_WOL_ARP },
+			{ "g", DEV_WOL_MAGIC },
+		};
+		struct blob_attr *attr;
+		unsigned int wol = 0;
+		bool has_disabled = false;
+		bool has_entries = false;
+		bool valid = true;
+		size_t rem;
+
+		/*
+		 * Supported values:
+		 * - empty list: leave device default (do not set DEV_OPT_WOL; if a
+		 *   previous config had DEV_OPT_WOL set, uci_blob_diff() still
+		 *   triggers DEV_OPT_WOL live-apply, which restores the value from
+		 *   dev->orig_settings)
+		 * - "d" alone: disable WoL (wolopts = 0)
+		 * - combination of "p", "u", "m", "b", "a", "g": enable modes
+		 * Mixing "d" with any wakeup mode is rejected as invalid.
+		 */
+		blobmsg_for_each_attr(attr, cur, rem) {
+			const char *val;
+			bool found = false;
+			size_t i;
+
+			has_entries = true;
+
+			if (blobmsg_type(attr) != BLOBMSG_TYPE_STRING) {
+				valid = false;
+				break;
+			}
+
+			val = blobmsg_get_string(attr);
+			for (i = 0; i < ARRAY_SIZE(wol_modes); i++) {
+				if (strcmp(val, wol_modes[i].name))
+					continue;
+
+				if (!wol_modes[i].flag)
+					has_disabled = true;
+				else
+					wol |= wol_modes[i].flag;
+
+				found = true;
+				break;
+			}
+
+			if (!found) {
+				valid = false;
+				break;
+			}
+		}
+
+		if (has_disabled && wol != 0)
+			valid = false;
+
+		if (has_entries) {
+			if (valid) {
+				s->wol = wol;
+				s->flags |= DEV_OPT_WOL;
+			} else {
+				D(DEVICE, "Invalid wol configuration");
+			}
+		}
 	}
 
 	/* Remember the settings present in UCI */
@@ -1174,7 +1254,10 @@ void device_set_link(struct device *dev, bool state)
 	netifd_log_message(L_NOTICE, "%s '%s' link is %s\n", dev->type->name, dev->ifname, state ? "up" : "down" );
 
 	dev->link_active = state;
-	if (!state)
+	if (state) {
+		if (dev->settings.flags & DEV_OPT_WOL)
+			system_if_apply_settings(dev, &dev->settings, DEV_OPT_WOL);
+	} else
 		dev->auth_status = false;
 	device_broadcast_event(dev, state ? DEV_EVENT_LINK_UP : DEV_EVENT_LINK_DOWN);
 }
@@ -1553,6 +1636,11 @@ device_replace(struct device *dev, struct device *odev)
 {
 	if (odev->present)
 		device_set_present(odev, false);
+
+	if (odev->has_wol) {
+		dev->has_wol = true;
+		dev->orig_wol = odev->orig_wol;
+	}
 
 	device_migrate_users(&odev->users.list, dev);
 	device_migrate_users(&odev->aliases.list, dev);

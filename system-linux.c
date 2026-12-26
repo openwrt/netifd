@@ -2465,6 +2465,127 @@ system_set_ethtool_gro(struct device *dev, struct device_settings *s)
 	ioctl(sock_ioctl, SIOCETHTOOL, &ifr);
 }
 
+_Static_assert(DEV_WOL_PHY == WAKE_PHY, "DEV_WOL_PHY must match WAKE_PHY");
+_Static_assert(DEV_WOL_UCAST == WAKE_UCAST, "DEV_WOL_UCAST must match WAKE_UCAST");
+_Static_assert(DEV_WOL_MCAST == WAKE_MCAST, "DEV_WOL_MCAST must match WAKE_MCAST");
+_Static_assert(DEV_WOL_BCAST == WAKE_BCAST, "DEV_WOL_BCAST must match WAKE_BCAST");
+_Static_assert(DEV_WOL_ARP == WAKE_ARP, "DEV_WOL_ARP must match WAKE_ARP");
+_Static_assert(DEV_WOL_MAGIC == WAKE_MAGIC, "DEV_WOL_MAGIC must match WAKE_MAGIC");
+
+static const struct {
+	unsigned int dev_flag;
+	__u32 ethtool_flag;
+	const char *name;
+} wol_modes[] = {
+	{ DEV_WOL_PHY,   WAKE_PHY,   "p" },
+	{ DEV_WOL_UCAST, WAKE_UCAST, "u" },
+	{ DEV_WOL_MCAST, WAKE_MCAST, "m" },
+	{ DEV_WOL_BCAST, WAKE_BCAST, "b" },
+	{ DEV_WOL_ARP,   WAKE_ARP,   "a" },
+	{ DEV_WOL_MAGIC, WAKE_MAGIC, "g" },
+};
+
+static void
+system_set_ethtool_wol(struct device *dev, struct device_settings *s)
+{
+	struct ethtool_wolinfo wol = {
+		.cmd = ETHTOOL_GWOL,
+	};
+	struct ifreq ifr = {
+		.ifr_data = (caddr_t)&wol,
+	};
+	unsigned int opts = 0;
+
+	snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", dev->ifname);
+
+	if (ioctl(sock_ioctl, SIOCETHTOOL, &ifr) != 0)
+		return;
+
+	if (!dev->has_wol) {
+		dev->orig_wol = 0;
+		for (size_t i = 0; i < ARRAY_SIZE(wol_modes); i++) {
+			if (wol.wolopts & wol_modes[i].ethtool_flag)
+				dev->orig_wol |= wol_modes[i].dev_flag;
+		}
+		dev->has_wol = true;
+	}
+	dev->orig_settings.wol = dev->orig_wol;
+	dev->orig_settings.valid_flags |= DEV_OPT_WOL;
+	dev->orig_settings.flags |= DEV_OPT_WOL;
+
+	for (size_t i = 0; i < ARRAY_SIZE(wol_modes); i++) {
+		if (s->wol & wol_modes[i].dev_flag)
+			opts |= wol_modes[i].ethtool_flag;
+	}
+
+	if ((opts & ~wol.supported) && !dev->wol_warned) {
+		char unsupported[ARRAY_SIZE(wol_modes) + 1];
+		size_t pos = 0;
+
+		for (size_t i = 0; i < ARRAY_SIZE(wol_modes); i++) {
+			if ((opts & ~wol.supported) & wol_modes[i].ethtool_flag)
+				unsupported[pos++] = wol_modes[i].name[0];
+		}
+		unsupported[pos] = '\0';
+		netifd_log_message(L_WARNING,
+				   "%s: ignoring unsupported wol mode(s): %s\n",
+				   dev->ifname, unsupported);
+		dev->wol_warned = true;
+	}
+	wol.cmd = ETHTOOL_SWOL;
+	wol.wolopts = opts & wol.supported;
+	if (ioctl(sock_ioctl, SIOCETHTOOL, &ifr) < 0)
+		netifd_log_message(L_WARNING, "%s: failed to set wol: %m\n", dev->ifname);
+}
+
+static void
+system_restore_ethtool_wol(struct device *dev)
+{
+	struct device_settings orig = {
+		.wol = dev->orig_wol,
+	};
+
+	system_set_ethtool_wol(dev, &orig);
+	dev->has_wol = false;
+	dev->orig_settings.valid_flags &= ~DEV_OPT_WOL;
+	dev->orig_settings.flags &= ~DEV_OPT_WOL;
+}
+
+static void
+system_add_wol_info(struct blob_buf *b, const char *ifname)
+{
+	struct ethtool_wolinfo wol = {
+		.cmd = ETHTOOL_GWOL,
+	};
+	struct ifreq ifr = {
+		.ifr_data = (void *)&wol,
+	};
+	void *c, *a;
+
+	snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", ifname);
+
+	if (ioctl(sock_ioctl, SIOCETHTOOL, &ifr) != 0 || !wol.supported)
+		return;
+
+	c = blobmsg_open_table(b, "wol");
+
+	a = blobmsg_open_array(b, "supported");
+	for (size_t i = 0; i < ARRAY_SIZE(wol_modes); i++) {
+		if (wol.supported & wol_modes[i].ethtool_flag)
+			blobmsg_add_string(b, NULL, wol_modes[i].name);
+	}
+	blobmsg_close_array(b, a);
+
+	a = blobmsg_open_array(b, "selected");
+	for (size_t i = 0; i < ARRAY_SIZE(wol_modes); i++) {
+		if (wol.wolopts & wol_modes[i].ethtool_flag)
+			blobmsg_add_string(b, NULL, wol_modes[i].name);
+	}
+	blobmsg_close_array(b, a);
+
+	blobmsg_close_table(b, c);
+}
+
 static void
 system_set_ethtool_pause(struct device *dev, struct device_settings *s)
 {
@@ -2896,6 +3017,11 @@ system_set_ethtool_settings_after_up(struct device *dev, struct device_settings 
 {
 	if (s->flags & DEV_OPT_GRO)
 		system_set_ethtool_gro(dev, s);
+
+	if (s->flags & DEV_OPT_WOL)
+		system_set_ethtool_wol(dev, s);
+	else if (dev->has_wol)
+		system_restore_ethtool_wol(dev);
 }
 
 void
@@ -3080,6 +3206,13 @@ system_if_apply_settings(struct device *dev, struct device_settings *s, uint64_t
 	char buf[12];
 
 	apply_mask &= s->flags;
+
+	if ((apply_mask & DEV_OPT_WOL) && dev->active) {
+		if (s == &dev->orig_settings)
+			system_restore_ethtool_wol(dev);
+		else
+			system_set_ethtool_wol(dev, s);
+	}
 
 	if (apply_mask & DEV_OPT_MASTER) {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6,1,0)
@@ -3899,6 +4032,7 @@ system_if_dump_info(struct device *dev, struct blob_buf *b)
 	char *s;
 
 	system_get_ethtool_pause(dev, &rx_pause, &tx_pause, &pause_autoneg);
+	system_add_wol_info(b, dev->ifname);
 
 	memset(&ecmd, 0, sizeof(ecmd));
 	ecmd.req.cmd = ETHTOOL_GLINKSETTINGS;
