@@ -16,6 +16,7 @@
 #define __NETIFD_UCODE_H
 
 #include <stdbool.h>
+#ifdef HAVE_UCODE
 #include <ucode/vm.h>
 
 extern uc_vm_t vm;
@@ -25,5 +26,12 @@ void netifd_ucode_check_network_enabled(void);
 void netifd_ucode_hotplug_event(const char *name, bool add);
 void netifd_ucode_init(void);
 void netifd_ucode_free(void);
+#else
+static inline void netifd_ucode_config_load(bool start) {}
+static inline void netifd_ucode_check_network_enabled(void) {}
+static inline void netifd_ucode_hotplug_event(const char *name, bool add) {}
+static inline void netifd_ucode_init(void) {}
+static inline void netifd_ucode_free(void) {}
+#endif
 
 #endif
