@@ -218,7 +218,7 @@ netifd_start_process(const char **argv, char **env, struct netifd_process *proc)
 	int pfds[2];
 	int pid;
 
-	if (exiting)
+	if (exiting || !argv || !argv[0] || !argv[0][0])
 		return -1;
 
 	netifd_kill_process(proc);
