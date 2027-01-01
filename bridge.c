@@ -747,6 +747,7 @@ static int
 bridge_disable_member(struct bridge_member *bm, bool keep_dev)
 {
 	struct bridge_state *bst = bm->bst;
+	bool release_first;
 
 	if (!bm->present || !bm->active)
 		return 0;
@@ -754,8 +755,18 @@ bridge_disable_member(struct bridge_member *bm, bool keep_dev)
 	bm->active = false;
 	bridge_member_vlan_sync(bm);
 
+	/*
+	 * Release plain devices while still in the bridge, the reverse of
+	 * joining. Not if that restores an MTU: DSA can copy it to the other
+	 * ports of the bridge.
+	 */
+	release_first = !keep_dev && bm->dev.dev->type == &simple_device_type &&
+			!(bm->dev.dev->orig_settings.flags & DEV_OPT_MTU);
+	if (release_first)
+		device_release(&bm->dev);
+
 	system_bridge_delif(&bst->dev, bm->dev.dev);
-	if (!keep_dev)
+	if (!keep_dev && !release_first)
 		device_release(&bm->dev);
 
 	if (bm->set_ipv6) {
@@ -1194,6 +1205,7 @@ static int
 bridge_enable_member(struct bridge_member *bm)
 {
 	struct bridge_state *bst = bm->bst;
+	bool added_early = false;
 	struct device *dev;
 	int ret;
 
@@ -1209,6 +1221,23 @@ bridge_enable_member(struct bridge_member *bm)
 		bm->dev.dev->settings.ipv6 = 0;
 		bm->dev.dev->settings.flags |= DEV_OPT_IPV6;
 		bm->set_ipv6 = true;
+	}
+
+	/*
+	 * Add plain devices before the claim, so they never stand outside the
+	 * bridge with IPv6 disabled. Other types may be recreated by the claim,
+	 * and one with an MTU must not join before the claim has set it: DSA can
+	 * copy the MTU of a port that joins to the others.
+	 */
+	dev = bm->dev.dev;
+	if (!bm->active && !dev->settings.auth &&
+	    dev->type == &simple_device_type &&
+	    !(dev->settings.flags & DEV_OPT_MTU)) {
+		device_set_ifindex(dev, system_if_resolve(dev));
+		if (dev->ifindex && !system_bridge_addif(&bst->dev, dev)) {
+			bm->active = true;
+			added_early = true;
+		}
 	}
 
 	ret = device_claim(&bm->dev);
@@ -1239,6 +1268,10 @@ bridge_enable_member(struct bridge_member *bm)
 	return 0;
 
 error:
+	if (added_early) {
+		system_bridge_delif(&bst->dev, bm->dev.dev);
+		bm->active = false;
+	}
 	bst->n_failed++;
 	bm->present = false;
 	bst->n_present--;
