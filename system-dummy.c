@@ -211,6 +211,18 @@ void system_if_apply_settings_after_up(struct device *dev, struct device_setting
 {
 }
 
+void system_if_restore_ethtool_settings_before_down(struct device *dev)
+{
+}
+
+void system_if_restore_ethtool_settings_after_down(struct device *dev)
+{
+}
+
+void system_if_free_ethtool_state(struct device *dev)
+{
+}
+
 static int system_address_msg(struct device *dev, struct device_addr *addr, const char *type)
 {
 	char ipaddr[64];

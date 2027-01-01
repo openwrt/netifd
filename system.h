@@ -301,6 +301,9 @@ bool system_if_force_external(const char *ifname);
 void system_if_apply_settings(struct device *dev, struct device_settings *s,
 			      uint64_t apply_mask);
 void system_if_apply_settings_after_up(struct device *dev, struct device_settings *s);
+void system_if_restore_ethtool_settings_before_down(struct device *dev);
+void system_if_restore_ethtool_settings_after_down(struct device *dev);
+void system_if_free_ethtool_state(struct device *dev);
 
 int system_add_address(struct device *dev, struct device_addr *addr);
 int system_del_address(struct device *dev, struct device_addr *addr);
