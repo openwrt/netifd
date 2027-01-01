@@ -618,6 +618,9 @@ proto_ext_run_command(struct proto_ext_state *state, struct blob_attr **tb)
 	if (!fill_string_list(tb[NOTIFY_COMMAND], argv, ARRAY_SIZE(argv)))
 		goto error;
 
+	if (!argv[0] || !argv[0][0])
+		goto error;
+
 	if (!fill_string_list(tb[NOTIFY_ENV], env, ARRAY_SIZE(env)))
 		goto error;
 
