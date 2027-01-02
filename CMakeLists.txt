@@ -31,15 +31,14 @@ FIND_LIBRARY(ubox NAMES ubox)
 FIND_LIBRARY(ubus NAMES ubus)
 FIND_LIBRARY(ucode NAMES ucode)
 FIND_LIBRARY(json NAMES json-c json)
-FIND_LIBRARY(udebug NAMES udebug)
 FIND_LIBRARY(blobmsg_json NAMES blobmsg_json)
 
-SET(LIBS ${ubox} ${ubus} ${uci} ${json} ${blobmsg_json} ${udebug} ${ucode})
+SET(LIBS ${ubox} ${ubus} ${uci} ${json} ${blobmsg_json} ${ucode} ${CMAKE_DL_LIBS})
 
 FIND_PATH(ubox_include_dir libubox/usock.h)
 FIND_PATH(ucode_include_dir ucode/vm.h)
-FIND_PATH(udebug_include_dir udebug.h)
-INCLUDE_DIRECTORIES(${ubox_include_dir} ${ucode_include_dir})
+FIND_PATH(udebug_include_dir NAMES udebug.h REQUIRED)
+INCLUDE_DIRECTORIES(${ubox_include_dir} ${ucode_include_dir} ${udebug_include_dir})
 
 IF (NOT DEFINED LIBNL_LIBS)
 	include(FindPkgConfig)
